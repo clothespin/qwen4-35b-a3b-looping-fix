@@ -1,0 +1,17 @@
+Qwen4-35B-A3B looping fix
+Copyright 2026 clothespin
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes and modifies a file from Qwen4-35B-A3B:
+
+  Qwen4-35B-A3B
+  Copyright the Qwen team (Alibaba Group).
+  https://huggingface.co/Qwen/Qwen4-35B-A3B
+  License: Apache-2.0.
+
+  templates/qwen4-chat-template.stock.jinja is the model's chat template, unmodified,
+  as embedded in Unsloth's Qwen4-35B-A3B UD-IQ4_XS GGUF.
+
+  templates/qwen4-chat-template.loopguard.jinja is a modified version of that file.
+  The modification is the addition of the lines in templates/loopguard.patch.
