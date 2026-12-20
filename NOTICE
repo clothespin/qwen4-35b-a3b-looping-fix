@@ -15,3 +15,8 @@ This repository includes and modifies a file from Qwen4-35B-A3B:
 
   templates/qwen4-chat-template.loopguard.jinja is a modified version of that file.
   The modification is the addition of the lines in templates/loopguard.patch.
+
+  encoder/loopguard-encoder.patch modifies two files from that model:
+  encoding_qwen4.py and tokenization_qwen4.py, the Qwen4 chat encoding protocol of
+  the recommended Qwen4Tokenizer. The patch is against revision c93e56b of
+  https://huggingface.co/Qwen/Qwen4-35B-A3B.

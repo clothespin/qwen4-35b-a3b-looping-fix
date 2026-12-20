@@ -25,6 +25,10 @@ Served with it, the model looped in 0 of 30 replies on a prompt that loops in 10
 with the guard switched off (which renders exactly as the stock template), and a loop
 that had just happened carried into the next turn 0 of 20 times, against 20 of 20.
 
+The same rule is implemented for Qwen's recommended Python tokenizer, which renders
+chat messages without Jinja at all, as a patch to its encoder files: see *In the
+Qwen4 tokenizer* below.
+
 Tested on one model (Qwen4-35B-A3B) on one machine, over about 1,500 sampled replies,
 with two engines and two quantisations: llama.cpp with Unsloth's UD-IQ4_XS GGUF, and
 Strata with RadixArk's NVFP4 weights. It is not a fix from Qwen and has not been run
@@ -53,6 +57,45 @@ For any server that lets you choose the template. With llama.cpp:
 - **Checked on:** llama.cpp's renderer and Python Jinja2 with the settings Hugging Face
   `apply_chat_template` uses. vLLM and transformers use the same Jinja2 setup but were
   not tried.
+
+- **Checked on:** llama.cpp's renderer and Python Jinja2 with the settings Hugging Face
+  `apply_chat_template` uses. vLLM and transformers use the same Jinja2 setup but were
+  not tried.
+
+### In the Qwen4 tokenizer (the recommended route)
+
+The tokenizer Qwen recommends for Qwen4 (`Qwen4Tokenizer`, `trust_remote_code=True`)
+does not render chat messages with Jinja: the chat encoding protocol is pure Python in
+`encoding_qwen4.py`, and its `tokenizer_config.json` carries no `chat_template` — the
+Jinja template in `tokenizer-compat/` is "for backward compatibility only". The same
+guard is therefore a patch to the two encoder files instead of a template patch:
+`encoder/loopguard-encoder.patch`, applied with
+`encoder/apply_encoder_loopguard.py <tokenizer-dir> <out-dir>` (the revision and file
+hashes it is against are in `encoder/README.md`). It adds the `trim_repeats` rule and
+a `trim_repeated_thinking` knob to `Qwen4ChatEncoder`, cut at the same point as the
+template guard — after the reasoning has been collapsed and trimmed, before it is
+rendered — and exposes the knob through `apply_chat_template`.
+
+Checked with `repro/test_encoder_parity.py`: on the conversations in `repro/`, the
+guarded encoder renders the same prompt string as the guarded template, the guard off
+renders what the stock template renders, and — with tiktoken installed — the guarded
+tokenizer produces the same token ids as the stock one fed messages cut by
+`loopguard.cut`.
+
+- **Scope:** this route covers setups that render with the Qwen4 tokenizer
+  (transformers, SGLang, or a vendored copy of the two files). GGUF servers —
+  llama.cpp's `--jinja`, Strata's `pack/tokenizer/chat_template.jinja` — render the
+  Jinja template and never call the encoder, so they stay on the template route.
+- **Parity:** Qwen intends the compat template and the encoder to render the same
+  string, so a guard on one route only makes the two routes diverge. The template
+  patch applies to the current compat template too (above), so keep both guarded or
+  neither; `repro/test_encoder_parity.py` is the regression check.
+- **Stable API:** `encoding_qwen4.py` is marked "PUBLIC API (stable)". A guarded copy
+  is a fork that has to track upstream revisions; the patch records the revision and
+  the file hashes it was made against.
+- **Training:** the encoder's reasoning text is a trainable segment, so
+  `render_tokens_and_labels` with the guard on also trims the loss target on replayed
+  thinking — the model is not asked to learn what it is no longer shown.
 
 ### In the harness
 
@@ -210,6 +253,13 @@ That the template does what `loopguard.py` does:
 
     python3 repro/test_template.py jinja2
     python3 repro/test_template.py minja <stock-server-url> <guarded-server-url>
+
+That the encoder patch does what `loopguard.py` does, on the recommended tokenizer
+route. The tokenizer dir holds Qwen's `encoding_qwen4.py` and `tokenization_qwen4.py`
+plus, for the token-level checks, `tiktoken.model` and `tokenizer_config.json`;
+tiktoken must be installed:
+
+    python3 repro/test_encoder_parity.py <qwen4-tokenizer-dir>
 
 ## Limits of what is shown here
 
