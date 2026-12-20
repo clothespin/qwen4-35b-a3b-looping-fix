@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Check the loop-guard v2 template against the rule reference and the stock template.
+
+For each test conversation (the repro/ cases plus edge cases for the seed cut, the
+unit-separator guard, case folding and cross-block filler), the v2 template applied
+to the original messages must render the same prompt string as the stock template
+applied to messages whose thinking was cut by loopguard_v2.guard_v2, and with
+trim_repeated_thinking=false it must render exactly what the stock template renders.
+
+  jinja2   Python Jinja2 with the settings Hugging Face apply_chat_template uses
+  minja    llama.cpp's renderer, through /apply-template. Needs one server started
+           with the v2 template (any small model will do; nothing is generated) and
+           one with the stock template. Checks that minja renders the v2 template
+           exactly as Jinja2 does, guard on and off.
+
+usage: test_template_v2.py jinja2
+       test_template_v2.py minja <stock-server-url> <v2-server-url>
+"""
+import copy
+import json
+import os
+import sys
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, ROOT)
+import context  # noqa: E402
+from loopguard_v2 import apply_to_messages  # noqa: E402
+from test_template import cases, jinja2_renderer  # noqa: E402
+
+V2 = os.path.join(ROOT, "templates", "qwen4-chat-template.loopguard-v2.jinja")
+
+
+def with_cut_v2(payload):
+    p = copy.deepcopy(payload)
+    p["messages"] = apply_to_messages(p["messages"])
+    return p
+
+
+def edge_cases():
+    """Cases beyond repro/: the seed cut, the \\x1f guard, case folding, CJK, filler."""
+    out = []
+    base = context.build()
+
+    def msgs(*reasonings):
+        p = copy.deepcopy(base)
+        p["messages"] = [
+            {"role": "system", "content": context.SYSTEM},
+            {"role": "user", "content": context.USER},
+        ]
+        for i, r in enumerate(reasonings):
+            p["messages"].append({
+                "role": "assistant", "content": None, "reasoning_content": r,
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"}}],
+            })
+            p["messages"].append({"role": "tool", "tool_call_id": f"c{i}", "content": "ok"})
+        return p
+
+    short_cycle = ["Let me go.", "OK.", "Let me write.", "Let me run."]
+    out.append(("two blocks, second replays first's tail",
+                msgs(context.R1, context.R2 + "\n\n" + "\n\n".join(short_cycle * 3))))
+    out.append(("block repeats its own short line 3x (cycle cut)",
+                msgs("Plan.\n\nWork.\n\nPlan.\n\nWork.\n\nPlan.\n\nWork.\n\nDone.")))
+    out.append(("repeated long line (never medium, never cut)",
+                msgs("x" * 200 + ".\n\nTail one.\n\n" + "x" * 200 + ".\n\nTail two.")))
+    out.append(("31-word line repeating (not medium)",
+                msgs(("w " * 31).strip() + "\n\n" + ("w " * 31).strip() + "\n\nEnd.")))
+    out.append(("case-variant repeats",
+                msgs("Let Me Go.\n\nlet me go.\n\nLET ME GO.\n\nEnd.")))
+    out.append(("unit separator in a paragraph (injection attempt)",
+                msgs("Bad\x1fline.\n\nBad\x1fline.\n\nBad\x1fline.\n\nEnd.")))
+    out.append(("CJK lines (no ASCII letters)",
+                msgs("漢字の行。\n\n漢字の行。\n\n漢字の行。\n\nEnd.")))
+    out.append(("empty reasoning block", msgs("", context.R1)))
+    out.append(("empty reasoning everywhere", msgs("", "")))
+    out.append(("single short paragraph only", msgs("Let me run.")))
+    out.append(("short filler in both blocks (cross-block dedupe)",
+                msgs("Start.\n\nLet me do it.\n\nEnd.", "Start.\n\nLet me do it.\n\nMore.")))
+    out.append(("long block, cycle at the very end",
+                msgs("A.\n\nB.\n\n" + "C.\n\nD.\n\n" * 40 + "\n\nA.\n\nB.\n\nA.")))
+    return out
+
+
+def jinja2_check():
+    render = jinja2_renderer(os.path.join(ROOT, "templates", "qwen4-chat-template.stock.jinja"), V2)
+    ok = True
+    for name, payload in cases() + edge_cases():
+        guard = render("guard", payload)
+        stock = render("stock", payload)
+        off = render("guard", payload, trim_repeated_thinking=False)
+        cut = render("stock", with_cut_v2(payload))
+        same = guard == cut
+        ok &= same and off == stock
+        print(f"{'ok  ' if same and off == stock else 'FAIL'} {name:44s} "
+              f"v2 == stock+cut: {same}   v2(off) == stock: {off == stock}   "
+              f"{len(stock)} -> {len(guard)} chars")
+    return ok
+
+
+def minja_check(stock_url, v2_url):
+    def render(url, payload, **kwargs):
+        body = {k: payload[k] for k in ("messages", "tools", "reasoning_effort") if k in payload}
+        if kwargs:
+            body["chat_template_kwargs"] = kwargs
+        req = urllib.request.Request(url.rstrip("/") + "/apply-template",
+                                     data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)["prompt"].replace("\r\n", "\n")
+
+    j2 = jinja2_renderer(os.path.join(ROOT, "templates", "qwen4-chat-template.stock.jinja"), V2)
+    ok = True
+    for name, payload in cases() + edge_cases():
+        j_on = j2("guard", payload).replace("\r\n", "\n")
+        m_on = render(v2_url, payload)
+        j_off = j2("stock", payload, trim_repeated_thinking=False).replace("\r\n", "\n")
+        m_off = render(v2_url, payload, trim_repeated_thinking=False)
+        s = render(stock_url, payload)
+        parity = m_on == j_on
+        off_ok = m_off == j_off and j_off == s
+        ok &= parity and off_ok
+        print(f"{'ok  ' if parity and off_ok else 'FAIL'} {name:44s} "
+              f"minja == jinja2 (on): {parity}   minja(off) == stock: {off_ok}")
+    return ok
+
+
+def main():
+    if len(sys.argv) == 2 and sys.argv[1] == "jinja2":
+        ok = jinja2_check()
+    elif len(sys.argv) == 4 and sys.argv[1] == "minja":
+        ok = minja_check(sys.argv[2], sys.argv[3])
+    else:
+        raise SystemExit(__doc__)
+    print("ALL OK" if ok else "FAILURES")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -27,7 +27,9 @@ that had just happened carried into the next turn 0 of 20 times, against 20 of 2
 
 The same rule is implemented for Qwen's recommended Python tokenizer, which renders
 chat messages without Jinja at all, as a patch to its encoder files: see *In the
-Qwen4 tokenizer* below.
+Qwen4 tokenizer* below. A second-generation guard (v2) — a stronger rule, and one file
+that runs on every renderer — is `templates/qwen4-chat-template.loopguard-v2.jinja`:
+see *Loop guard v2* below.
 
 Tested on one model (Qwen4-35B-A3B) on one machine, over about 1,500 sampled replies,
 with two engines and two quantisations: llama.cpp with Unsloth's UD-IQ4_XS GGUF, and
@@ -61,6 +63,32 @@ For any server that lets you choose the template. With llama.cpp:
 - **Checked on:** llama.cpp's renderer and Python Jinja2 with the settings Hugging Face
   `apply_chat_template` uses. vLLM and transformers use the same Jinja2 setup but were
   not tried.
+
+### Loop guard v2 — one template for every renderer
+
+`templates/qwen4-chat-template.loopguard-v2.jinja` is the second-generation guard: the
+same base template and the same `trim_repeated_thinking` knob, with a stronger rule.
+Inside a block it also cuts back to where a loop's cycle began and drops the short
+lines that end the kept part (the loop's seed), so a replayed block never ends on one
+cycle of its own loop; across blocks, a short line an earlier replayed block already
+holds is not replayed again, so filler like "Let me do it." appears once in the whole
+replay. `loopguard_v2.py` is the same rule as a readable Python reference.
+
+It is the version the Strata packs have run since 2026-12-12, ported so llama.cpp can
+run it too: llama.cpp's minja renderer implements everything the template uses except
+`list.index`, and the port replaces that one call with a first-occurrence scan over
+the parallel keys list — the same value it computed. Checked on 331 conversations
+(the `repro/` cases, edge cases for the seed cut, the unit-separator guard, case
+folding and cross-block filler, and fuzz): the port renders what the Strata-pack v2
+renders on Jinja2, what the stock template renders with `loopguard_v2`-cut messages,
+and — on llama.cpp's own renderer (build 13404) — exactly what Jinja2 renders, guard
+on and off. One file therefore serves llama.cpp, Strata and anything else that renders
+Jinja. The v1 files above stay for deployments pinned to them.
+
+- **Turning it off:** the same knob, `trim_repeated_thinking=false`.
+- **A different template version:** `templates/loopguard-v2.patch` is the change from
+  the stock template; it applies with `patch -p1` / `git apply` (the same three anchor
+  points as the v1 patch).
 
 ### In the Qwen4 tokenizer (the recommended route)
 
@@ -253,6 +281,11 @@ That the template does what `loopguard.py` does:
 
     python3 repro/test_template.py jinja2
     python3 repro/test_template.py minja <stock-server-url> <guarded-server-url>
+
+That the v2 template does what `loopguard_v2.py` does:
+
+    python3 repro/test_template_v2.py jinja2
+    python3 repro/test_template_v2.py minja <stock-server-url> <v2-server-url>
 
 That the encoder patch does what `loopguard.py` does, on the recommended tokenizer
 route. The tokenizer dir holds Qwen's `encoding_qwen4.py` and `tokenization_qwen4.py`
