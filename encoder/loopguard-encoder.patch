@@ -1,45 +1,67 @@
---- a/encoding_qwen4.py	2026-12-20 07:50:27.236174497 -0800
-+++ b/encoding_qwen4.py	2026-12-20 07:50:27.237174505 -0800
-@@ -74,6 +74,38 @@
+--- a/encoding_qwen4.py
++++ b/encoding_qwen4.py
+@@ -73,6 +73,60 @@
+ AUDIO_START, AUDIO_END, AUDIO_PAD = "<|audio_start|>", "<|audio_end|>", "<|audio_pad|>"
  IGNORE_INDEX = -100  # this is used in pytorch by default
  
- 
-+# --- Loop guard (not part of the stock Qwen4 encoder) -----------------------
-+# Same rule as the chat-template patch (templates/loopguard.patch) and
-+# loopguard.py: a replayed thinking block is cut off at the nth time it repeats
-+# one of its own short lines. A short line is a paragraph on a single line, of
-+# at most 8 words, that contains a letter; matching ignores case. Healthy blocks
-+# are almost never touched. Turn it off with trim_repeated_thinking=False.
-+
-+_LETTER = re.compile(r"[A-Za-z]")
-+
-+
-+def _is_short_line(paragraph: str) -> bool:
-+    s = paragraph.strip()
-+    return "\n" not in s and len(s.split()) <= 8 and bool(_LETTER.search(s))
++# --- Loop guard v2 (not part of the stock Qwen4 encoder) ---------------------
++# Same rule as the chat-template guard (templates/qwen4-chat-template.loopguard-v2.jinja)
++# and loopguard_v2.py. In message order, a replayed thinking block is guarded:
++#   * inside a block, a paragraph that repeats (one line, at most 30 words, with a
++#     letter; case ignored) is dropped; at the second repeat the block is a loop: it
++#     is cut back to where the loop's cycle began (the first occurrence of the
++#     paragraph that repeated), and the short lines that end the kept part (the
++#     loop's seed) are dropped too;
++#   * across blocks, a short line (one line, at most 8 words, with a letter) that an
++#     earlier replayed block already holds is not replayed again.
++# Healthy blocks lose only repeated filler. Turn it off with
++# trim_repeated_thinking=False.
 +
 +
-+def trim_repeats(text: str, nth: int = 2) -> str:
-+    """Drop everything from the nth time the text repeats one of its short lines."""
++def guard_v2(text: str, lg_seen: set[str]) -> str:
++    """Cut one replayed thinking block; lg_seen holds short lines of earlier blocks."""
++    blk_seen: set[str] = set()
 +    kept: list[str] = []
-+    seen: set[str] = set()
++    keys: list[str] = []
 +    repeats = 0
++    done = False
++    cut = 0
 +    for paragraph in text.split("\n\n"):
-+        if _is_short_line(paragraph):
-+            key = paragraph.strip().lower()
-+            if key in seen:
-+                repeats += 1
-+                if repeats >= nth:
-+                    break
-+            seen.add(key)
-+        kept.append(paragraph)
++        if done:
++            continue
++        key = paragraph.strip().lower()
++        n_words = len(key.split())
++        line = ("\n" not in key) and ("\x1f" not in key) and (key != key.upper())
++        medium = line and n_words <= 30
++        short = line and n_words <= 8
++        if medium and key in blk_seen:
++            repeats += 1
++            if repeats >= 2:
++                done = True
++                cut = keys.index(key) if key in keys else len(kept)
++        elif short and key in lg_seen:
++            pass  # filler an earlier block already replayed: drop it
++        else:
++            if medium:
++                blk_seen.add(key)
++            if short:
++                lg_seen.add(key)
++            kept.append(paragraph)
++            keys.append(key)
++    if done:
++        # drop the seed: everything after the last long paragraph of the kept part
++        last = -1
++        for i, paragraph in enumerate(kept[:cut]):
++            s = paragraph.strip()
++            if "\n" in s or len(s.split()) > 8:
++                last = i
++        return "\n\n".join(kept[: last + 1])
 +    return "\n\n".join(kept)
 +
-+
+ 
  @runtime_checkable
  class TokenizerProtocol(Protocol):
-     """Contract the encoder needs from a tokenizer.
-@@ -166,6 +198,9 @@
+@@ -166,6 +220,9 @@
          self.reorder_tool_results = (
              True  # reorder tool response to match tool call ids if tool call ids exist
          )
@@ -49,7 +71,7 @@
  
      @classmethod
      def normalize_thinking_controls(
-@@ -261,9 +296,16 @@
+@@ -261,9 +318,16 @@
          enable_thinking: bool | None = None,
          reasoning_effort: ReasoningEffortType = None,
          preserve_thinking: bool | None = True,
@@ -66,7 +88,15 @@
          reasoning_effort = self.normalize_thinking_controls(
              enable_thinking, reasoning_effort
          )
-@@ -297,7 +339,11 @@
+@@ -286,6 +350,7 @@
+                 msgs.insert(0, {"role": "system", "content": self.DEFAULT_TOOL_SYSTEM})
+                 tools_target = 0
+ 
++        lg_seen: set[str] = set()  # short lines of the earlier replayed blocks
+         for i, m in enumerate(msgs):
+             role = m.get("role")
+             if role == "system":
+@@ -297,7 +362,12 @@
              elif role == "user":
                  self._render_user(segs, m)
              elif role == "assistant":
@@ -75,32 +105,36 @@
 +                    segs, m,
 +                    thinking_off=reasoning_effort == "off",
 +                    trim_repeated=trim_repeated,
++                    lg_seen=lg_seen,
 +                )
              elif role == "tool":
                  self._render_tool(segs, m)
              else:
-@@ -390,7 +436,7 @@
+@@ -390,7 +460,7 @@
          # Association IDs and legacy <tool_response> wrappers are not rendered.
          self._sp(segs, f"\n{IM_END}\n", "tool/role")
  
 -    def _render_assistant(self, segs, m, *, thinking_off=False):
-+    def _render_assistant(self, segs, m, *, thinking_off=False, trim_repeated=True):
++    def _render_assistant(self, segs, m, *, thinking_off=False, trim_repeated=True, lg_seen=None):
          self._sp(segs, f"{IM_START}assistant\n", "asst/role", trainable=False)
          content = m.get("content")
          reasoning = m.get("reasoning_content")
-@@ -429,6 +475,10 @@
+@@ -429,6 +499,13 @@
          # whitespace just as for content, so the think block is stable across
          # re-encodes of the same history.
          reasoning_text = self._reasoning_to_text(reasoning).strip()
 +        if trim_repeated and reasoning_text:
 +            # Same position as the chat-template guard: after the reasoning has
-+            # been collapsed and trimmed, before it is rendered.
-+            reasoning_text = trim_repeats(reasoning_text).strip()
++            # been collapsed and trimmed, before it is rendered. One lg_seen set
++            # spans the conversation's assistant messages, in message order.
++            reasoning_text = guard_v2(
++                reasoning_text, lg_seen if lg_seen is not None else set()
++            ).strip()
          # Match compat's generation region: prefilled think tags carry no loss.
          self._sp(segs, THINK_O, "asst/think", trainable=False)
          self._dt(
---- a/tokenization_qwen4.py	2026-12-20 07:50:50.119365239 -0800
-+++ b/tokenization_qwen4.py	2026-12-20 07:52:51.599549268 -0800
+--- a/tokenization_qwen4.py
++++ b/tokenization_qwen4.py
 @@ -313,6 +313,7 @@
          enable_thinking: bool | None = None,
          reasoning_effort: Literal["xhigh", "high", "low", "off"] | None = None,

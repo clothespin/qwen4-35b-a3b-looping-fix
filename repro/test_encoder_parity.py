@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Check that the encoder loop guard does what loopguard.cut does.
+"""Check that the encoder loop guard does what loopguard_v2 does.
 
 For the recommended Qwen4 tokenizer route (the Python chat encoding protocol, no
-Jinja), on each test conversation:
+Jinja), on each test conversation (the repro/ cases plus the v2 edge cases):
 
-  A. the guarded encoder renders the same prompt string as the guarded chat template
-     (templates/qwen4-chat-template.loopguard.jinja),
+  A. the guarded encoder renders the same prompt string as the v2 chat template
+     (templates/qwen4-chat-template.loopguard-v2.jinja),
   B. the encoder with trim_repeated_thinking=false renders what the stock template
      renders,
-  C. the stock encoder fed messages cut by loopguard.cut renders what the guarded
-     encoder renders,
-  D. the template guard with trim_repeated_thinking=false renders what the stock
+  C. the stock encoder fed messages cut by loopguard_v2.apply_to_messages renders what
+     the guarded encoder renders,
+  D. the v2 template guard with trim_repeated_thinking=false renders what the stock
      template renders (the template-side knob, for reference).
 
 And, when tiktoken and the vocabulary file are available, at token level:
 
   E. the guarded Qwen4Tokenizer produces the same token ids as the stock one fed
-     messages cut by loopguard.cut, and the same ids with the guard off as the stock
-     one.
+     messages cut by loopguard_v2.apply_to_messages, and the same ids with the guard
+     off as the stock one.
 
 The encoder files come from the tokenizer dir given on the command line (see
 encoder/README.md for the revision this is checked against); the guard is applied to
@@ -39,9 +39,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
-import context  # noqa: E402  (repro/)
-from loopguard import cut  # noqa: E402
-from test_template import cases, jinja2_renderer, with_cut  # noqa: E402
+from test_template import cases, jinja2_renderer  # noqa: E402
+from test_template_v2 import V2, edge_cases, with_cut_v2  # noqa: E402
 
 PATCH = os.path.join(ROOT, "encoder", "loopguard-encoder.patch")
 ENCODER_FILES = ["encoding_qwen4.py", "tokenization_qwen4.py"]
@@ -101,10 +100,10 @@ def main():
     tmp = guarded_copy(tokenizer_dir)
     enc_stock = load_module("enc_stock", os.path.join(tokenizer_dir, "encoding_qwen4.py")).Qwen4ChatEncoder(DummyTok())
     enc_guard = load_module("enc_guard", os.path.join(tmp, "encoding_qwen4.py")).Qwen4ChatEncoder(DummyTok())
-    render = jinja2_renderer()
+    render = jinja2_renderer(os.path.join(ROOT, "templates", "qwen4-chat-template.stock.jinja"), V2)
 
     ok = True
-    for name, payload in cases():
+    for name, payload in cases() + edge_cases():
         p = render_args(payload)
         kwargs = dict(tools=p.get("tools"), add_generation_prompt=True,
                       reasoning_effort=p.get("reasoning_effort"))
@@ -113,15 +112,15 @@ def main():
         jg_off = render("guard", payload, trim_repeated_thinking=False)
         eg_on = enc_guard.render_string(p["messages"], trim_repeated_thinking=True, **kwargs)
         eg_off = enc_guard.render_string(p["messages"], trim_repeated_thinking=False, **kwargs)
-        ec = enc_stock.render_string(with_cut(payload)["messages"], **kwargs)
+        ec = enc_stock.render_string(with_cut_v2(payload)["messages"], **kwargs)
 
         a = eg_on == jg
         b = eg_off == js
         c = ec == eg_on
         d = jg_off == js
         ok &= a and b and c and d
-        print(f"{'ok  ' if a and b and c and d else 'FAIL'} {name:38s} "
-              f"A enc==template-guard: {a}   B enc(off)==template-stock: {b}   "
+        print(f"{'ok  ' if a and b and c and d else 'FAIL'} {name:46s} "
+              f"A enc==template-v2: {a}   B enc(off)==template-stock: {b}   "
               f"C stock+cut==enc-guard: {c}   D guard(off)==stock: {d}   "
               f"{len(js)} -> {len(jg)} chars")
 
@@ -172,20 +171,20 @@ def token_level(tokenizer_dir, guarded_dir):
         )
 
     def ids(pkg, payload, cut_msgs=False, **kw):
-        p = with_cut(payload) if cut_msgs else render_args(payload)
+        p = with_cut_v2(payload) if cut_msgs else render_args(payload)
         return tokins[pkg].apply_chat_template(
             p["messages"], tools=p.get("tools"), add_generation_prompt=True, tokenize=True,
             reasoning_effort=p.get("reasoning_effort"), **kw)
 
     ok = True
-    for name, payload in cases():
+    for name, payload in cases() + edge_cases():
         i_stock = ids("qwen4tok_stock", payload)
         i_cut = ids("qwen4tok_stock", payload, cut_msgs=True)
         i_off = ids("qwen4tok_guarded", payload, trim_repeated_thinking=False)
         i_on = ids("qwen4tok_guarded", payload, trim_repeated_thinking=True)
         same_off, same_on_cut = i_off == i_stock, i_on == i_cut
         ok &= same_off and same_on_cut
-        print(f"{'ok  ' if same_off and same_on_cut else 'FAIL'} [tok] {name:32s} "
+        print(f"{'ok  ' if same_off and same_on_cut else 'FAIL'} [tok] {name:40s} "
               f"guard(off)==stock: {same_off}   guard(on)==stock+cut: {same_on_cut}   "
               f"{len(i_stock)} -> {len(i_on)} tokens")
     return ok

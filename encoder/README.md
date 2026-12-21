@@ -6,13 +6,14 @@ chat messages in pure Python — `encoding_qwen4.py`'s `Qwen4ChatEncoder` — an
 `tokenizer-compat/` is "for backward compatibility only". So the guard does not need
 a Jinja patch here: it is a small patch to the two encoder files.
 
-- `loopguard-encoder.patch` adds the guard to `encoding_qwen4.py` (a `trim_repeats`
-  function, a `trim_repeated_thinking` knob, and the cut in `_render_assistant` right
+- `loopguard-encoder.patch` adds loop guard v2 to `encoding_qwen4.py` (a `guard_v2`
+  function, a `trim_repeated_thinking` knob, and the guard in `_render_assistant` right
   after the reasoning has been collapsed and trimmed — the same position the template
-  guard occupies) and exposes the knob through `apply_chat_template` in
-  `tokenization_qwen4.py`. It is the same rule as `templates/loopguard.patch` and
-  `loopguard.py`: cut a replayed thinking block at the second time it repeats one of
-  its own short lines. `trim_repeated_thinking=false` turns it off.
+  guard occupies, with one `lg_seen` set spanning the conversation's assistant
+  messages in message order) and exposes the knob through `apply_chat_template` in
+  `tokenization_qwen4.py`. It is the same rule as
+  `templates/qwen4-chat-template.loopguard-v2.jinja` and `loopguard_v2.py`.
+  `trim_repeated_thinking=false` turns it off.
 - `apply_encoder_loopguard.py <tokenizer-dir> <out-dir>` applies it. The tokenizer
   dir needs `encoding_qwen4.py` and `tokenization_qwen4.py`; `tiktoken.model` and
   `tokenizer_config.json` are copied along when present.
@@ -26,9 +27,9 @@ Other revisions may need the hunks moved by hand; the script stops instead of wr
 a broken result.
 
 Check with `repro/test_encoder_parity.py <tokenizer-dir>` (see the main README):
-the guarded encoder renders what the guarded template renders, the guard off renders
+the guarded encoder renders what the v2 template renders, the guard off renders
 what the stock template renders, and the in-encoder guard produces the same token ids
-as the stock tokenizer fed messages cut by `loopguard.cut`.
+as the stock tokenizer fed messages cut by `loopguard_v2.apply_to_messages`.
 
 Caveats (the main README's section on this route has the full list): GGUF servers
 never call the encoder, so they stay on the template route; `encoding_qwen4.py` is
