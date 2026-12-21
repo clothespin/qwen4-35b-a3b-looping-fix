@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B thinking loops: cause and a chat-template fix
 
+![Loopguard v2](loopguard-v2-diapers.png)
+
 Qwen4-35B-A3B sometimes fills a thinking block with hundreds of short lines and never
 ends the block or makes the tool call it keeps announcing:
 
@@ -19,16 +21,23 @@ tends to continue the same way, and every line it adds makes ending less likely.
 harnesses and the Qwen4 chat template send earlier thinking back to the model by
 default, so a block with a tail of short lines gives the next block a longer one.
 
-**Fix.** `templates/qwen4-chat-template.loopguard.jinja` is the stock chat template plus
-33 lines that cut each replayed thinking block off where it starts repeating itself.
-Served with it, the model looped in 0 of 30 replies on a prompt that loops in 10 of 30
-with the guard switched off (which renders exactly as the stock template), and a loop
-that had just happened carried into the next turn 0 of 20 times, against 20 of 20.
+**Fix.** Loop guard v2 is the current guard: one rule, in two forms, for the two
+tokenizers Qwen4 ships.
 
-The same rule is implemented for Qwen's recommended Python tokenizer, which renders
-chat messages without Jinja at all, as a patch to its encoder files: see *In the
-Qwen4 tokenizer* below. A second-generation guard (v2) — a stronger rule, and one file
-that runs on every renderer — is `templates/qwen4-chat-template.loopguard-v2.jinja`:
+- **The chat-template tokenizer** (`tokenizer-compat/`, the backward-compatible Jinja
+  path used by llama.cpp, Strata and other servers):
+  `templates/qwen4-chat-template.loopguard-v2.jinja` is the stock template with the v2
+  rule; see *Loop guard v2* below.
+- **The recommended `Qwen4Tokenizer`** (pure-Python chat encoder, no Jinja):
+  `encoder/loopguard-encoder.patch` adds the same v2 rule to `encoding_qwen4.py`; see
+  *In the Qwen4 tokenizer* below.
+
+The first-generation guard (v1: `templates/qwen4-chat-template.loopguard.jinja` and
+`loopguard.py`) stays for deployments pinned to it. Served with it, the model looped in
+0 of 30 replies on a recorded prompt that loops in 10 of 30 with the guard switched off
+(which renders exactly as the stock template), and a loop that had just happened carried
+into the next turn 0 of 20 times, against 20 of 20. With v2 the same recorded prompt and
+carryover test gave 0 of 30 and 0 of 20 looped, with 5 of 30 and 20 of 20 with it off —
 see *Loop guard v2* below.
 
 Tested on one model (Qwen4-35B-A3B) on one machine, over about 1,500 sampled replies,
@@ -38,7 +47,17 @@ in long live sessions.
 
 ## Using the fix
 
+Qwen4 ships two tokenizers: the older backward-compatible one (`tokenizer-compat/`, a
+Jinja chat template, the route llama.cpp, Strata and other servers take) and the
+recommended `Qwen4Tokenizer` (pure-Python chat encoding, `encoding_qwen4.py` /
+`tokenization_qwen4.py`, no Jinja). Loop guard v2 is implemented for both: the template
+below for the compat/Jinja route, and the encoder patch for the Qwen4 tokenizer. The
+v1 files stay beside them for deployments pinned to v1.
+
 ### In the chat template
+
+This is the first-generation template, kept for deployments pinned to it; the current
+v2 template is under *Loop guard v2* below (same usage, `-v2` file).
 
 For any server that lets you choose the template. With llama.cpp:
 
@@ -60,19 +79,18 @@ For any server that lets you choose the template. With llama.cpp:
   `apply_chat_template` uses. vLLM and transformers use the same Jinja2 setup but were
   not tried.
 
-- **Checked on:** llama.cpp's renderer and Python Jinja2 with the settings Hugging Face
-  `apply_chat_template` uses. vLLM and transformers use the same Jinja2 setup but were
-  not tried.
+### Loop guard v2 — one rule for every renderer
 
-### Loop guard v2 — one template for every renderer
-
-`templates/qwen4-chat-template.loopguard-v2.jinja` is the second-generation guard: the
-same base template and the same `trim_repeated_thinking` knob, with a stronger rule.
-Inside a block it also cuts back to where a loop's cycle began and drops the short
-lines that end the kept part (the loop's seed), so a replayed block never ends on one
-cycle of its own loop; across blocks, a short line an earlier replayed block already
-holds is not replayed again, so filler like "Let me do it." appears once in the whole
-replay. `loopguard_v2.py` is the same rule as a readable Python reference.
+`templates/qwen4-chat-template.loopguard-v2.jinja` is the second-generation guard for
+the compat/Jinja path: the same base template and the same `trim_repeated_thinking`
+knob, with a stronger rule. Inside a block it also cuts back to where a loop's cycle
+began and drops the short lines that end the kept part (the loop's seed), so a replayed
+block never ends on one cycle of its own loop; across blocks, a short line an earlier
+replayed block already holds is not replayed again, so filler like "Let me do it."
+appears once in the whole replay. `loopguard_v2.py` is the same rule as a readable
+Python reference. The recommended `Qwen4Tokenizer` (pure Python, no Jinja) gets the
+same v2 rule from `encoder/loopguard-encoder.patch` — see *In the Qwen4 tokenizer*
+below.
 
 It is the version the Strata packs have run since 2026-12-12, ported so llama.cpp can
 run it too: llama.cpp's minja renderer implements everything the template uses except
@@ -82,8 +100,11 @@ the parallel keys list — the same value it computed. Checked on 331 conversati
 folding and cross-block filler, and fuzz): the port renders what the Strata-pack v2
 renders on Jinja2, what the stock template renders with `loopguard_v2`-cut messages,
 and — on llama.cpp's own renderer (build 13404) — exactly what Jinja2 renders, guard
-on and off. One file therefore serves llama.cpp, Strata and anything else that renders
-Jinja. The v1 files above stay for deployments pinned to them.
+on and off. Served live on llama.cpp (UD-IQ4_XS, through llama-swap) on the recorded
+26K context of the v1 table: looped 0 of 30 with the guard on against 5 of 30 with it
+off (stock rendering), and the turn after a fresh loop 0 of 20 against 20 of 20. One
+file therefore serves llama.cpp, Strata and anything else that renders Jinja; the v1
+files above stay for deployments pinned to them.
 
 - **Turning it off:** the same knob, `trim_repeated_thinking=false`.
 - **A different template version:** `templates/loopguard-v2.patch` is the change from
@@ -95,27 +116,29 @@ Jinja. The v1 files above stay for deployments pinned to them.
 The tokenizer Qwen recommends for Qwen4 (`Qwen4Tokenizer`, `trust_remote_code=True`)
 does not render chat messages with Jinja: the chat encoding protocol is pure Python in
 `encoding_qwen4.py`, and its `tokenizer_config.json` carries no `chat_template` — the
-Jinja template in `tokenizer-compat/` is "for backward compatibility only". The same
-guard is therefore a patch to the two encoder files instead of a template patch:
+Jinja template in `tokenizer-compat/` is "for backward compatibility only". Guard v2 is
+therefore a patch to the two encoder files instead of a template patch:
 `encoder/loopguard-encoder.patch`, applied with
 `encoder/apply_encoder_loopguard.py <tokenizer-dir> <out-dir>` (the revision and file
-hashes it is against are in `encoder/README.md`). It adds the `trim_repeats` rule and
-a `trim_repeated_thinking` knob to `Qwen4ChatEncoder`, cut at the same point as the
-template guard — after the reasoning has been collapsed and trimmed, before it is
-rendered — and exposes the knob through `apply_chat_template`.
+hashes it is against are in `encoder/README.md`). It adds the v2 rule (`guard_v2`: the
+same rule as the v2 template and `loopguard_v2.py`) and a `trim_repeated_thinking`
+knob to `Qwen4ChatEncoder`, applied at the same point as the template guard — after
+the reasoning has been collapsed and trimmed, before it is rendered — with one
+seen-line set carried across the conversation's assistant messages in message order;
+the knob is exposed through `apply_chat_template`.
 
-Checked with `repro/test_encoder_parity.py`: on the conversations in `repro/`, the
-guarded encoder renders the same prompt string as the guarded template, the guard off
-renders what the stock template renders, and — with tiktoken installed — the guarded
-tokenizer produces the same token ids as the stock one fed messages cut by
-`loopguard.cut`.
+Checked with `repro/test_encoder_parity.py`: on the `repro/` cases and the v2 edge
+cases (plus 300 fuzz conversations), the guarded encoder renders the same prompt string
+as the v2 template, the guard off renders what the stock template renders, and — with
+tiktoken installed — the guarded tokenizer produces the same token ids as the stock
+one fed messages cut by `loopguard_v2.apply_to_messages`.
 
 - **Scope:** this route covers setups that render with the Qwen4 tokenizer
   (transformers, SGLang, or a vendored copy of the two files). GGUF servers —
   llama.cpp's `--jinja`, Strata's `pack/tokenizer/chat_template.jinja` — render the
   Jinja template and never call the encoder, so they stay on the template route.
 - **Parity:** Qwen intends the compat template and the encoder to render the same
-  string, so a guard on one route only makes the two routes diverge. The template
+  string, so a guard on one route only makes the two routes diverge. The v2 template
   patch applies to the current compat template too (above), so keep both guarded or
   neither; `repro/test_encoder_parity.py` is the regression check.
 - **Stable API:** `encoding_qwen4.py` is marked "PUBLIC API (stable)". A guarded copy
@@ -127,20 +150,33 @@ tokenizer produces the same token ids as the stock one fed messages cut by
 
 ### In the harness
 
-Where the template is not yours to change (hosted endpoints), apply the same rule to
-the thinking you send back. `loopguard.py` is about 20 lines:
+Where the template is not yours to change (hosted endpoints), apply the v2 rule to the
+thinking you send back. `loopguard_v2.py` is the rule as a readable reference (same
+rule as the v2 template and the encoder patch):
 
-    from loopguard import cut
-    for m in messages:
-        if m["role"] == "assistant" and m.get("reasoning_content"):
-            m["reasoning_content"] = cut(m["reasoning_content"])
+    from loopguard_v2 import apply_to_messages
+    messages = apply_to_messages(messages)
+
+`loopguard.py` is the original ~20-line v1 rule (`cut`, per block, no cross-block
+state), kept for deployments pinned to it.
 
 ### What the rule is
 
-A thinking block is cut off at the second time it repeats one of its own short lines.
-A short line is a paragraph on a single line, of at most 8 words, containing a letter;
-matching ignores case. In the session this was found in, that touched 2 of the 87
-thinking blocks before the loop began and removed 0.1% of their text.
+Loop guard v2 works on the thinking blocks replayed to the model, in message order:
+
+- **inside a block**, a paragraph that repeats (one line, at most 30 words, containing a
+  letter; matching ignores case) is dropped; at the second repeat the block is a loop:
+  it is cut back to where the loop's cycle began (the first occurrence of the paragraph
+  that repeated), and the short lines that end the kept part (the loop's seed) are
+  dropped too, so a replayed block never ends on one cycle of its own loop;
+- **across blocks**, a short line (one line, at most 8 words, containing a letter) that
+  an earlier replayed block already holds is not replayed again.
+
+Healthy blocks lose only repeated filler. The first-generation rule (v1, `loopguard.py`
+and `templates/loopguard.patch`) cuts a block at the second time it repeats one of its
+own short lines (at most 8 words). In the session this was found in, the v1 rule
+touched 2 of the 87 thinking blocks before the loop began and removed 0.1% of their
+text.
 
 ### What it does not do
 
@@ -287,7 +323,7 @@ That the v2 template does what `loopguard_v2.py` does:
     python3 repro/test_template_v2.py jinja2
     python3 repro/test_template_v2.py minja <stock-server-url> <v2-server-url>
 
-That the encoder patch does what `loopguard.py` does, on the recommended tokenizer
+That the encoder patch does what `loopguard_v2` does, on the recommended tokenizer
 route. The tokenizer dir holds Qwen's `encoding_qwen4.py` and `tokenization_qwen4.py`
 plus, for the token-level checks, `tiktoken.model` and `tokenizer_config.json`;
 tiktoken must be installed:
