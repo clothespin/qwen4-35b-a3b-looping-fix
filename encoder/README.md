@@ -6,13 +6,16 @@ chat messages in pure Python — `encoding_qwen4.py`'s `Qwen4ChatEncoder` — an
 `tokenizer-compat/` is "for backward compatibility only". So the guard does not need
 a Jinja patch here: it is a small patch to the two encoder files.
 
-- `loopguard-encoder.patch` adds loop guard v2 to `encoding_qwen4.py` (a `guard_v2`
-  function, a `trim_repeated_thinking` knob, and the guard in `_render_assistant` right
-  after the reasoning has been collapsed and trimmed — the same position the template
-  guard occupies, with one `lg_seen` set spanning the conversation's assistant
-  messages in message order) and exposes the knob through `apply_chat_template` in
-  `tokenization_qwen4.py`. It is the same rule as
-  `templates/qwen4-chat-template.loopguard-v2.jinja` and `loopguard_v2.py`.
+- `loopguard-encoder.patch` adds loop guard v2.1.0 to `encoding_qwen4.py` (a
+  `guard_v2` function, a `confirmed_loop` check, a `trim_repeated_thinking` knob, and
+  the guard in `_render_assistant` right after the reasoning has been collapsed and
+  trimmed — the same position the template guard occupies, with one `lg_seen` set
+  spanning the conversation's assistant messages in message order) and exposes the
+  knob through `apply_chat_template` in `tokenization_qwen4.py`. It is the same rule
+  as `templates/qwen4-chat-template.loopguard-v2.jinja` and `loopguard_v2.py`,
+  including the v2.1.0 rollback latch: once a replayed block is cut by at least a
+  fifth of its words, that block keeps its guarded prefix and every later assistant
+  block's reasoning is emptied; content, tool calls and tool results are untouched.
   `trim_repeated_thinking=false` turns it off.
 - `apply_encoder_loopguard.py <tokenizer-dir> <out-dir>` applies it. The tokenizer
   dir needs `encoding_qwen4.py` and `tokenization_qwen4.py`; `tiktoken.model` and

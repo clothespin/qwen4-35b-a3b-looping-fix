@@ -92,7 +92,16 @@ Python reference. The recommended `Qwen4Tokenizer` (pure Python, no Jinja) gets 
 same v2 rule from `encoder/loopguard-encoder.patch` — see *In the Qwen4 tokenizer*
 below.
 
-It is the version the Strata packs have run since 2026-12-12, ported so llama.cpp can
+v2.1.0 adds the rollback latch for the next-turn replay: a block the guard cuts by at
+least a fifth of its words is a confirmed loop. That block's guarded prefix is kept as
+the point of divergence, and every later replayed assistant block is rendered with an
+empty think block, so a poisoned range cannot build up across turns. Only reasoning
+is guarded: content, tool calls and tool results are never touched (tool calls inside
+the pruned range stay in the replay with their results). Healthy blocks lose at most
+repeated filler, as before. The latch is in the template, `loopguard_v2.py` and the
+encoder patch.
+
+The v2 rule is what the Strata packs have run since 2026-12-12, ported so llama.cpp can
 run it too: llama.cpp's minja renderer implements everything the template uses except
 `list.index`, and the port replaces that one call with a first-occurrence scan over
 the parallel keys list — the same value it computed. Checked on 331 conversations
@@ -162,7 +171,7 @@ state), kept for deployments pinned to it.
 
 ### What the rule is
 
-Loop guard v2 works on the thinking blocks replayed to the model, in message order:
+Loop guard v2.1.0 works on the thinking blocks replayed to the model, in message order:
 
 - **inside a block**, a paragraph that repeats (one line, at most 30 words, containing a
   letter; matching ignores case) is dropped; at the second repeat the block is a loop:
@@ -170,7 +179,11 @@ Loop guard v2 works on the thinking blocks replayed to the model, in message ord
   that repeated), and the short lines that end the kept part (the loop's seed) are
   dropped too, so a replayed block never ends on one cycle of its own loop;
 - **across blocks**, a short line (one line, at most 8 words, containing a letter) that
-  an earlier replayed block already holds is not replayed again.
+  an earlier replayed block already holds is not replayed again;
+- **after a confirmed loop** (a block the guard cut by at least a fifth of its words),
+  that block's guarded prefix is the point of divergence and every later replayed
+  block's reasoning is dropped entirely; content, tool calls and tool results are never
+  touched.
 
 Healthy blocks lose only repeated filler. The first-generation rule (v1, `loopguard.py`
 and `templates/loopguard.patch`) cuts a block at the second time it repeats one of its

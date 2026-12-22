@@ -2,10 +2,11 @@
 """Check the loop-guard v2 template against the rule reference and the stock template.
 
 For each test conversation (the repro/ cases plus edge cases for the seed cut, the
-unit-separator guard, case folding and cross-block filler), the v2 template applied
-to the original messages must render the same prompt string as the stock template
-applied to messages whose thinking was cut by loopguard_v2.guard_v2, and with
-trim_repeated_thinking=false it must render exactly what the stock template renders.
+unit-separator guard, case folding, cross-block filler and the v2.1.0 rollback
+latch), the v2 template applied to the original messages must render the same prompt
+string as the stock template applied to messages whose thinking was cut by
+loopguard_v2.apply_to_messages, and with trim_repeated_thinking=false it must render
+exactly what the stock template renders.
 
   jinja2   Python Jinja2 with the settings Hugging Face apply_chat_template uses
   minja    llama.cpp's renderer, through /apply-template. Needs one server started
@@ -81,6 +82,23 @@ def edge_cases():
                 msgs("Start.\n\nLet me do it.\n\nEnd.", "Start.\n\nLet me do it.\n\nMore.")))
     out.append(("long block, cycle at the very end",
                 msgs("A.\n\nB.\n\n" + "C.\n\nD.\n\n" * 40 + "\n\nA.\n\nB.\n\nA.")))
+
+    # v2.1.0 rollback latch: a block the guard cuts by >= 1/5 of its words is a
+    # confirmed loop; every later replayed assistant turn loses its reasoning but
+    # keeps its tool calls (and the tool results are never guarded).
+    loop_block = "\n\n".join(["Let me go.", "OK.", "Let me write.", "Let me run."] * 30)
+    out.append(("v2.1 latch: confirmed loop drops later reasoning",
+                msgs(context.R1,
+                     loop_block,
+                     "The config file is at /etc/app.conf and has the expected owner.\n\nLet me read it.")))
+    long_para = ("The backup service failed because the source directory was missing at the "
+                 "scheduled time. ") * 4
+    out.append(("v2.1 latch: mild trim does not drop later blocks",
+                msgs(long_para.strip() + "\n\nLet me run.\n\nLet me write.\n\nLet me run.\n\nLet me write.",
+                     "Now check the mount table and the service status.\n\nLet me run.")))
+    latch_tool = msgs(loop_block, "Later analysis that must be dropped.", "More later analysis.")
+    latch_tool["messages"][5]["content"] = "Let me go.\n\nOK.\n\nLet me go.\n\nOK."
+    out.append(("v2.1 latch: tool result content is never guarded", latch_tool))
     return out
 
 

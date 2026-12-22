@@ -3,9 +3,9 @@
 
 The recommended Qwen4 tokenizer (Qwen4Tokenizer, trust_remote_code=True) renders chat
 messages in pure Python (encoding_qwen4.py), not Jinja; the Jinja template in
-tokenizer-compat/ is "for backward compatibility only". This applies the loop-guard v2
-rule (templates/qwen4-chat-template.loopguard-v2.jinja, loopguard_v2.py) to the two
-encoder files instead of to a template.
+tokenizer-compat/ is "for backward compatibility only". This applies the loop-guard
+v2.1.0 rule (templates/qwen4-chat-template.loopguard-v2.jinja, loopguard_v2.py) to the
+two encoder files instead of to a template.
 
 The patch is against revision c93e56b of Qwen/Qwen4-35B-A3B (file sha256s in
 encoder/README.md). Hunks are placed by context; if any of them is missing or

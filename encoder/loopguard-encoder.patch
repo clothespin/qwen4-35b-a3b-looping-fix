@@ -1,10 +1,10 @@
 --- a/encoding_qwen4.py
 +++ b/encoding_qwen4.py
-@@ -73,6 +73,60 @@
+@@ -73,6 +73,69 @@
  AUDIO_START, AUDIO_END, AUDIO_PAD = "<|audio_start|>", "<|audio_end|>", "<|audio_pad|>"
  IGNORE_INDEX = -100  # this is used in pytorch by default
  
-+# --- Loop guard v2 (not part of the stock Qwen4 encoder) ---------------------
++# --- Loop guard v2.1.0 (not part of the stock Qwen4 encoder) -----------------
 +# Same rule as the chat-template guard (templates/qwen4-chat-template.loopguard-v2.jinja)
 +# and loopguard_v2.py. In message order, a replayed thinking block is guarded:
 +#   * inside a block, a paragraph that repeats (one line, at most 30 words, with a
@@ -13,7 +13,11 @@
 +#     paragraph that repeated), and the short lines that end the kept part (the
 +#     loop's seed) are dropped too;
 +#   * across blocks, a short line (one line, at most 8 words, with a letter) that an
-+#     earlier replayed block already holds is not replayed again.
++#     earlier replayed block already holds is not replayed again;
++#   * v2.1.0 rollback latch: a block the guard cuts by at least a fifth of its words
++#     is a confirmed loop; its cut prefix is the point of divergence and every later
++#     replayed assistant block loses its reasoning entirely. Content, tool calls and
++#     tool results are never touched.
 +# Healthy blocks lose only repeated filler. Turn it off with
 +# trim_repeated_thinking=False.
 +
@@ -58,10 +62,15 @@
 +        return "\n\n".join(kept[: last + 1])
 +    return "\n\n".join(kept)
 +
++
++def confirmed_loop(before: str, kept: str) -> bool:
++    """A block the guard cut by at least a fifth of its words is a confirmed loop."""
++    return len(kept.split()) * 5 < len(before.split()) * 4
++
  
  @runtime_checkable
  class TokenizerProtocol(Protocol):
-@@ -166,6 +220,9 @@
+@@ -166,6 +229,9 @@
          self.reorder_tool_results = (
              True  # reorder tool response to match tool call ids if tool call ids exist
          )
@@ -71,7 +80,7 @@
  
      @classmethod
      def normalize_thinking_controls(
-@@ -261,9 +318,16 @@
+@@ -261,9 +327,16 @@
          enable_thinking: bool | None = None,
          reasoning_effort: ReasoningEffortType = None,
          preserve_thinking: bool | None = True,
@@ -88,15 +97,16 @@
          reasoning_effort = self.normalize_thinking_controls(
              enable_thinking, reasoning_effort
          )
-@@ -286,6 +350,7 @@
+@@ -286,6 +359,8 @@
                  msgs.insert(0, {"role": "system", "content": self.DEFAULT_TOOL_SYSTEM})
                  tools_target = 0
  
 +        lg_seen: set[str] = set()  # short lines of the earlier replayed blocks
++        prune_state: list[bool] = [False]  # set once a replayed block is a confirmed loop
          for i, m in enumerate(msgs):
              role = m.get("role")
              if role == "system":
-@@ -297,7 +362,12 @@
+@@ -297,7 +372,13 @@
              elif role == "user":
                  self._render_user(segs, m)
              elif role == "assistant":
@@ -106,20 +116,21 @@
 +                    thinking_off=reasoning_effort == "off",
 +                    trim_repeated=trim_repeated,
 +                    lg_seen=lg_seen,
++                    prune_state=prune_state,
 +                )
              elif role == "tool":
                  self._render_tool(segs, m)
              else:
-@@ -390,7 +460,7 @@
+@@ -390,7 +471,7 @@
          # Association IDs and legacy <tool_response> wrappers are not rendered.
          self._sp(segs, f"\n{IM_END}\n", "tool/role")
  
 -    def _render_assistant(self, segs, m, *, thinking_off=False):
-+    def _render_assistant(self, segs, m, *, thinking_off=False, trim_repeated=True, lg_seen=None):
++    def _render_assistant(self, segs, m, *, thinking_off=False, trim_repeated=True, lg_seen=None, prune_state=None):
          self._sp(segs, f"{IM_START}assistant\n", "asst/role", trainable=False)
          content = m.get("content")
          reasoning = m.get("reasoning_content")
-@@ -429,6 +499,13 @@
+@@ -429,6 +510,22 @@
          # whitespace just as for content, so the think block is stable across
          # re-encodes of the same history.
          reasoning_text = self._reasoning_to_text(reasoning).strip()
@@ -127,9 +138,18 @@
 +            # Same position as the chat-template guard: after the reasoning has
 +            # been collapsed and trimmed, before it is rendered. One lg_seen set
 +            # spans the conversation's assistant messages, in message order.
-+            reasoning_text = guard_v2(
-+                reasoning_text, lg_seen if lg_seen is not None else set()
-+            ).strip()
++            if prune_state is not None and prune_state[0]:
++                reasoning_text = ""
++            else:
++                unguarded = reasoning_text
++                reasoning_text = guard_v2(
++                    reasoning_text, lg_seen if lg_seen is not None else set()
++                ).strip()
++                if (
++                    prune_state is not None
++                    and confirmed_loop(unguarded, reasoning_text)
++                ):
++                    prune_state[0] = True
          # Match compat's generation region: prefilled think tags carry no loss.
          self._sp(segs, THINK_O, "asst/think", trainable=False)
          self._dt(

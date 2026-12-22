@@ -52,7 +52,7 @@
         {{- reasoning | tojson -}}
     {%- endif -%}
 {%- endmacro -%}
-{#- Loop guard v2 (not part of the stock Qwen4 template).
+{#- Loop guard v2.1.0 (not part of the stock Qwen4 template).
     Qwen4 copies the short lines that end its previous thinking blocks, so a replayed block that has started to
     repeat itself makes the next block loop, and a long run of such blocks keeps the loop alive for hundreds of
     turns. guard_thinking stops that feedback in the replay, in message order only (the rendering of a message
@@ -62,7 +62,10 @@
         first occurrence of the paragraph that repeated), and the short lines that end the kept part (the loop's
         seed) are dropped too, so a replayed block never ends on one cycle of its own loop;
       * across blocks, a short line (one line, at most 8 words, with a letter) that an earlier replayed block
-        already holds is not replayed again, so filler like "Let me do it." appears once in the whole replay.
+        already holds is not replayed again, so filler like "Let me do it." appears once in the whole replay;
+      * v2.1.0 rollback latch: once a replayed block loses at least a fifth of its words to guard_thinking it
+        is a confirmed loop. That block's guarded prefix is the point of divergence and every later replayed
+        assistant block loses its reasoning entirely; content, tool calls and tool results are never touched.
     Healthy blocks lose only repeated filler. Pass trim_repeated_thinking=false to turn it off.
     Keys are kept in strings delimited by \x1f, because a list lookup per paragraph is too slow on long histories.
     The first-occurrence scan replaces a list.index call, which llama.cpp's minja renderer does not implement,
@@ -187,6 +190,7 @@
 {%- set preserve_thinking = true if preserve_thinking is none else preserve_thinking -%}
 {%- set trim_repeated_thinking = trim_repeated_thinking | default(true) -%}
 {%- set lg = namespace(seen='\x1f') -%}
+{%- set prune = namespace(on=false) -%}
 {{- '<|im_start|>system\n' + 'Reasoning effort is set to ' + effort + '.' -}}
 {%- if tools -%}
     {{- '\n\n' -}}
@@ -266,7 +270,15 @@
             {%- set reasoning = '' -%}
         {%- endif -%}
         {%- if trim_repeated_thinking and reasoning -%}
-            {%- set reasoning = guard_thinking(reasoning, lg) | trim -%}
+            {%- if prune.on -%}
+                {%- set reasoning = '' -%}
+            {%- else -%}
+                {%- set before_words = reasoning.split() | length -%}
+                {%- set reasoning = guard_thinking(reasoning, lg) | trim -%}
+                {%- if (reasoning.split() | length) * 5 < before_words * 4 -%}
+                    {%- set prune.on = true -%}
+                {%- endif -%}
+            {%- endif -%}
         {%- endif -%}
         {%- set content = render_content(message.get('content')) | trim -%}
         {{- '<|im_start|>assistant\n' -}}

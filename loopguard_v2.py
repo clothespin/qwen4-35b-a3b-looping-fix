@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference implementation of the loop-guard v2 rule (the one in the Strata packs).
+"""Reference implementation of the loop-guard v2 rule (v2.1.0, the one in the Strata packs).
 
 The chat template (templates/qwen4-chat-template.loopguard-v2.jinja) is the deployed
 form of this rule; this module mirrors it expression for expression so the template
@@ -11,7 +11,11 @@ specification. Same rule as loopguard.py's v1 cut, extended:
     cut back to the first occurrence of the paragraph that repeated, and the short
     lines that end the kept part (the loop's seed) are dropped too;
   * across blocks, a short line (one line, at most 8 words, with a letter) that an
-    earlier replayed block already holds is not replayed again.
+    earlier replayed block already holds is not replayed again;
+  * v2.1.0 rollback latch: a block the guard cuts by at least a fifth of its words is
+    a confirmed loop. Its cut prefix is kept as the point of divergence and every
+    later replayed assistant block loses its reasoning entirely. Tool calls, tool
+    results and non-reasoning content are never touched (only reasoning is guarded).
 
 `lg_seen` carries the short lines of earlier blocks across calls (the template's `lg`
 namespace); pass the same set for every assistant block of one conversation, in
@@ -65,19 +69,35 @@ def guard_v2(reasoning, lg_seen):
     return "\n\n".join(kept)
 
 
-def apply_to_messages(messages):
-    """Harness-side form: cut every assistant block of a conversation in message order.
+def confirmed_loop(before, kept):
+    """A block the guard cut by at least a fifth of its words is a confirmed loop."""
+    return len(kept.split()) * 5 < len(before.split()) * 4
 
-    Only string reasoning is cut; a list of content parts is left as it is (the chat
-    template collapses parts before guarding, a harness would have to do the same).
+
+def apply_to_messages(messages):
+    """Harness-side form: guard a conversation's assistant reasoning in message order.
+
+    Each block is cut with guard_v2; the first block the guard cuts by at least a
+    fifth of its words is a confirmed loop, and every later assistant block loses its
+    reasoning entirely (the rollback latch). Only string reasoning is cut; a list of
+    content parts is left as it is (the chat template collapses parts before guarding,
+    a harness would have to do the same). Content, tool calls and tool messages are
+    never modified.
     """
     lg_seen = set()
     out = []
+    pruned = False
     for m in messages:
         m = dict(m)
         r = m.get("reasoning_content")
         if m.get("role") == "assistant" and isinstance(r, str) and r:
-            m["reasoning_content"] = guard_v2(r, lg_seen)
+            if pruned:
+                m["reasoning_content"] = ""
+            else:
+                kept = guard_v2(r, lg_seen)
+                if confirmed_loop(r, kept):
+                    pruned = True
+                m["reasoning_content"] = kept
         out.append(m)
     return out
 
