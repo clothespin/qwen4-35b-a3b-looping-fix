@@ -51,6 +51,12 @@ def cases():
     p = context.build()
     p["messages"][4]["reasoning_content"] += "\n\n" + "\n\n".join([long_zh] * 3)
     out.append(("long Chinese paragraph repeats (not short)", p))
+    p = context.build()
+    p["messages"][4]["reasoning_content"] += "\n\nпривет\n\nПРИВЕТ\n\nпривет\n\nDone."
+    out.append(("Russian short line case variants", p))
+    p = context.build()
+    p["messages"][4]["reasoning_content"] += "\n\nλογος\n\nΛΟΓΟΣ\n\nλογος\n\nDone."
+    out.append(("Greek short line case variants", p))
     return out
 
 
@@ -117,6 +123,10 @@ def main():
         ("short Chinese line repeats cut", cut("\n\n".join([zh_short] * 3)) == "\n\n".join([zh_short] * 2)),
         ("long Chinese paragraph is not a short line",
          cut("\n\n".join([zh_long] * 3)) == "\n\n".join([zh_long] * 3)),
+        ("Russian case variants fold",
+         cut("привет\n\nПРИВЕТ\n\nпривет") == "привет\n\nПРИВЕТ"),
+        ("Greek final sigma case variants fold",
+         cut("λογος\n\nΛΟΓΟΣ\n\nλογος") == "λογος\n\nΛΟΓΟΣ"),
     ]
     for label, passed in checks:
         ok &= passed

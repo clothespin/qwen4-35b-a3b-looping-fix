@@ -104,16 +104,18 @@ encoder patch.
 The v2 rule is what the Strata packs have run since 2026-12-12, ported so llama.cpp can
 run it too: llama.cpp's minja renderer implements everything the template uses except
 `list.index`, and the port replaces that one call with a first-occurrence scan over
-the parallel keys list — the same value it computed. Checked with `repro/test_template.py` and `repro/test_template_v2.py`
-(the `repro/` cases plus edge cases for the seed cut, the unit-separator guard, case
-folding, cross-block filler, scripts without letter case and the v2.1.0 latch) and
-fuzz: the port renders what the Strata-pack v2 renders on Jinja2, what the stock
-template renders with `loopguard_v2`-cut messages, and — on llama.cpp's own renderer
-(build 13404) — exactly what Jinja2 renders, guard on and off. Served live on llama.cpp (UD-IQ4_XS, through llama-swap) on the recorded
-26K context of the v1 table: looped 0 of 30 with the guard on against 5 of 30 with it
-off (stock rendering), and the turn after a fresh loop 0 of 20 against 20 of 20. One
-file therefore serves llama.cpp, Strata and anything else that renders Jinja; the v1
-files above stay for deployments pinned to them.
+the parallel keys list — the same value it computed. Checked with
+`repro/test_template.py` and `repro/test_template_v2.py` (the `repro/` cases plus edge
+cases for the seed cut, the unit-separator guard, case folding, cross-block filler,
+scripts without letter case, non-ASCII case folding and the v2.1.0 latch) and fuzz:
+the port renders what the Strata-pack v2 renders on Jinja2, what the stock template
+renders with `loopguard_v2`-cut messages, and — on llama.cpp's own renderer (build
+13404) — exactly what Jinja2 renders, guard on and off. Served live on llama.cpp
+(UD-IQ4_XS, through llama-swap) on the recorded 26K context of the v1 table: looped 0
+of 30 with the guard on against 5 of 30 with it off (stock rendering), and the turn
+after a fresh loop 0 of 20 against 20 of 20. One file therefore serves llama.cpp,
+Strata and anything else that renders Jinja; the v1 files above stay for deployments
+pinned to them.
 
 - **Turning it off:** the same knob, `trim_repeated_thinking=false`.
 - **A different template version:** `templates/loopguard-v2.patch` is the change from
@@ -190,9 +192,13 @@ character from U+00C0 up (U+2000..U+2FFF punctuation and symbols excluded), so
 scripts without letter case count; word counts give CJK/kana (U+3000..U+9FFF) about
 two characters per word and do the same for other unspaced non-Latin scripts, while
 spaced scripts keep their whitespace word count. This keeps a long Chinese paragraph
-from being counted as a single short word. (llama.cpp's minja walks strings as UTF-8
-bytes and has no `isalpha`, so the template does the counting with UTF-8 lead-byte
-threshold comparisons that agree with Jinja2's per-character loop.)
+from being counted as a single short word. Keys ignore case through a generated
+Unicode lowercase table (all simple lowercase mappings; final sigma is canonicalized
+to sigma), so Cyrillic, Greek and accented Latin case variants match in llama.cpp's
+minja too, not only ASCII case. (minja walks strings as UTF-8 bytes, has no `isalpha`
+and lowercases only ASCII, so the template does the counting and script flags with
+UTF-8 lead-byte threshold comparisons and folds with a generated replace table; both
+agree with Jinja2.)
 
 Healthy blocks lose only repeated filler. The first-generation rule (v1, `loopguard.py`
 and `templates/loopguard.patch`) cuts a block at the second time it repeats one of its

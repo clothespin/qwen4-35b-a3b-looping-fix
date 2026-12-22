@@ -59,6 +59,16 @@ SCRIPT_LINES = [
 ]
 LONG_ZH = ("我们需要仔细检查服务器上的每一个配置文件，确认所有参数都符合预期，" * 3).strip()
 SHORT_ZH = "好的。"
+CASE_FOLD_PAIRS = [
+    ("Russian", "давай проверим файл конфигурации", "ДАВАЙ ПРОВЕРИМ ФАЙЛ КОНФИГУРАЦИИ"),
+    ("Greek final sigma", "λογος", "ΛΟΓΟΣ"),
+    ("accented Latin", "café déjà", "CAFÉ DÉJÀ"),
+    ("Latin Extended Additional", "tiếng việt", "TIẾNG VIỆT"),
+    ("circled letters (U+2000..U+2FFF)", "test ⓐ", "TEST Ⓐ"),
+    ("Cyrillic Extended-B (U+A000..U+AFFF)", "ꙁ test", "Ꙁ TEST"),
+    ("fullwidth Latin", "ａｂｃ test", "ＡＢＣ TEST"),
+    ("Deseret (astral)", "𐐨 test", "𐐀 TEST"),
+]
 
 
 def msgs(*reasonings):
@@ -108,6 +118,9 @@ def edge_cases():
                     msgs("\n\n".join([para] * 3) + "\n\nEnd.")))
     out.append(("long Chinese paragraph in both blocks (kept)", msgs(LONG_ZH, LONG_ZH)))
     out.append(("short Chinese line in both blocks (cross-block dedupe)", msgs(SHORT_ZH, SHORT_ZH)))
+    for label, lower, upper in CASE_FOLD_PAIRS:
+        out.append((f"case folding: {label} variants (cut)",
+                    msgs(lower + "\n\n" + upper + "\n\n" + lower)))
 
     # v2.1.0 rollback latch: a block the guard cuts by >= 1/5 of its words is a
     # confirmed loop; every later replayed assistant turn loses its reasoning but
@@ -129,7 +142,7 @@ def edge_cases():
 
 
 def behavior_checks(render_stock, render_guard):
-    """Issue regressions: non-English loops are cut and unspaced long lines stay."""
+    """Issue regressions: non-English loops are cut, case variants match, long lines stay."""
     ok = True
 
     def check(label, passed, detail):
@@ -153,6 +166,13 @@ def behavior_checks(render_stock, render_guard):
     check("short Chinese line deduped across blocks",
           stock.count(SHORT_ZH) == 2 and guard.count(SHORT_ZH) == 1,
           f"copies {stock.count(SHORT_ZH)} -> {guard.count(SHORT_ZH)}")
+    for label, lower, upper in CASE_FOLD_PAIRS:
+        payload = msgs(lower + "\n\n" + upper + "\n\n" + lower)
+        stock, guard = render_stock(payload), render_guard(payload)
+        copies = guard.count(lower) + guard.count(upper)
+        check(f"{label} case variants cut",
+              guard != stock and copies == 0,
+              f"remaining copies {copies}")
     return ok
 
 
