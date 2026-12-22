@@ -52,19 +52,71 @@
         {{- reasoning | tojson -}}
     {%- endif -%}
 {%- endmacro -%}
+{#- Script-independent letter and word counting.
+    A letter is an ASCII letter or a character from U+00C0 up (U+2000..U+2FFF
+    punctuation and symbols excluded). Word counts give CJK/kana (U+3000..U+9FFF)
+    about two characters per word (the larger of that and the whitespace word count),
+    and fall back to two non-Latin characters per word for other scripts that do not
+    separate words with spaces; spaced scripts keep their whitespace word count. The threshold characters are literal because minja has no
+    \u escapes and walks strings as UTF-8 bytes: comparing a byte with a multi-byte
+    literal (U+00BF, U+1FFF, U+2FFF, U+9FFF) compares UTF-8 lead bytes, which gives
+    the same counts as Jinja2's per-codepoint loop. -#}
+{%- macro scan_text(text, out) -%}
+    {%- set st = namespace(n=0, c=0, w=0, in_word=false, letter=false) -%}
+    {%- for ch in text -%}
+        {%- if ch > '\xbf' -%}
+            {%- set st.n = st.n + 1 -%}
+            {%- if ch > '῿' and ch <= '⿿' -%}
+                {#- U+2000..U+2FFF: punctuation and symbols, not letters -#}
+            {%- else -%}
+                {%- set st.letter = true -%}
+            {%- endif -%}
+            {%- if ch > '⿿' and ch <= '鿿' -%}
+                {%- set st.c = st.c + 1 -%}
+            {%- endif -%}
+        {%- elif (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') -%}
+            {%- set st.letter = true -%}
+        {%- endif -%}
+        {%- if ch in ' \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f' -%}
+            {%- set st.in_word = false -%}
+        {%- elif not st.in_word -%}
+            {%- set st.w = st.w + 1 -%}
+            {%- set st.in_word = true -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {%- if st.c > 0 -%}
+        {%- if (st.c + 1) // 2 > st.w -%}
+            {%- set out.words = (st.c + 1) // 2 -%}
+        {%- else -%}
+            {%- set out.words = st.w -%}
+        {%- endif -%}
+    {%- elif st.n > 16 * st.w -%}
+        {%- set out.words = (st.n + 1) // 2 -%}
+    {%- else -%}
+        {%- set out.words = st.w -%}
+    {%- endif -%}
+    {%- set out.letter = st.letter -%}
+{%- endmacro -%}
 {#- Loop guard (not part of the stock Qwen4 template).
     Qwen4 copies whatever short lines followed the last line of its previous thinking
     block, so a replayed block that has started to repeat itself makes the next block
     loop. trim_repeats cuts a replayed block off at the second time it repeats one of its
     own short lines. A short line is a paragraph on a single line, of at most 8 words,
-    that contains a letter; matching ignores case. Healthy blocks are almost never
-    touched. Pass trim_repeated_thinking=false to turn it off. -#}
+    that contains a letter; matching ignores case. A letter is an ASCII letter or a
+    character from U+00C0 up, and words in unspaced scripts count about two characters
+    per word, so this works for Chinese, Japanese, Thai, Arabic, Hebrew, Devanagari and
+    other scripts. Healthy blocks are almost never touched. Pass
+    trim_repeated_thinking=false to turn it off. -#}
 {%- macro trim_repeats(reasoning) -%}
     {%- set guard = namespace(seen=[], repeats=0, kept=[], done=false) -%}
     {%- for para in reasoning.split('\n\n') -%}
         {%- if not guard.done -%}
-            {%- set key = para | trim | lower -%}
-            {%- if ('\n' not in key) and ((key.split() | length) <= 8) and (key != (key | upper)) -%}
+            {%- set trimmed = para | trim -%}
+            {%- set key = trimmed | lower -%}
+            {%- set single = '\n' not in trimmed -%}
+            {%- set info = namespace(words=0, letter=false) -%}
+            {%- if single -%}{%- set _scan = scan_text(trimmed, info) -%}{%- endif -%}
+            {%- if single and info.letter and info.words <= 8 -%}
                 {%- if key in guard.seen -%}
                     {%- set guard.repeats = guard.repeats + 1 -%}
                     {%- if guard.repeats >= 2 -%}

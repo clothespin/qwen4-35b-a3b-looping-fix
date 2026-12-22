@@ -16,7 +16,9 @@ a Jinja patch here: it is a small patch to the two encoder files.
   including the v2.1.0 rollback latch: once a replayed block is cut by at least a
   fifth of its words, that block keeps its guarded prefix and every later assistant
   block's reasoning is emptied; content, tool calls and tool results are untouched.
-  `trim_repeated_thinking=false` turns it off.
+  `trim_repeated_thinking=false` turns it off. The rule is script-independent: letters
+  in scripts without case and unspaced-script word counts are handled the same way as
+  in the template and `loopguard_v2.py` (see the main README).
 - `apply_encoder_loopguard.py <tokenizer-dir> <out-dir>` applies it. The tokenizer
   dir needs `encoding_qwen4.py` and `tokenization_qwen4.py`; `tiktoken.model` and
   `tokenizer_config.json` are copied along when present.

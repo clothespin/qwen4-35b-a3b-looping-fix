@@ -2,11 +2,13 @@
 """Check the loop-guard v2 template against the rule reference and the stock template.
 
 For each test conversation (the repro/ cases plus edge cases for the seed cut, the
-unit-separator guard, case folding, cross-block filler and the v2.1.0 rollback
-latch), the v2 template applied to the original messages must render the same prompt
-string as the stock template applied to messages whose thinking was cut by
-loopguard_v2.apply_to_messages, and with trim_repeated_thinking=false it must render
-exactly what the stock template renders.
+unit-separator guard, case folding, cross-block filler, scripts without letter case
+and the v2.1.0 rollback latch), the v2 template applied to the original messages must
+render the same prompt string as the stock template applied to messages whose
+thinking was cut by loopguard_v2.apply_to_messages, and with
+trim_repeated_thinking=false it must render exactly what the stock template renders.
+The script cases also check the expected behaviour directly (a repeated non-English
+line is cut, a long Chinese paragraph survives, a short Chinese line is deduped).
 
   jinja2   Python Jinja2 with the settings Hugging Face apply_chat_template uses
   minja    llama.cpp's renderer, through /apply-template. Needs one server started
@@ -40,25 +42,44 @@ def with_cut_v2(payload):
     return p
 
 
-def edge_cases():
-    """Cases beyond repro/: the seed cut, the \\x1f guard, case folding, CJK, filler."""
-    out = []
-    base = context.build()
+# One medium line in each script, plus English and Russian controls: repeating it
+# three times must make the v2 rule cut the block. LONG_ZH and SHORT_ZH below probe
+# the word count for unspaced scripts (long Chinese must not be taken for a short
+# line; short Chinese must dedupe across blocks).
+SCRIPT_LINES = [
+    ("English", "Let me check the configuration file again and then run the tests."),
+    ("Russian", "Давай ещё раз проверим файл конфигурации и затем запустим тесты."),
+    ("Chinese", "让我先再检查一下配置文件，然后再运行测试。"),
+    ("Japanese", "まず設定ファイルをもう一度確認してから、テストを実行しましょう。"),
+    ("Korean", "먼저 설정 파일을 다시 확인하고 나서 테스트를 실행한 다음 결과를 살펴보겠습니다."),
+    ("Arabic", "دعني أتحقق من ملف الإعدادات مرة أخرى ثم أشغل الاختبارات."),
+    ("Hebrew", "תן לי לבדוק שוב את קובץ ההגדרות ואז להריץ את הבדיקות."),
+    ("Thai", "ขอตรวจสอบไฟล์การตั้งค่าอีกครั้งแล้วจึงรันการทดสอบ"),
+    ("Hindi", "मुझे कॉन्फ़िग फ़ाइल को फिर से जांचना होगा और फिर परीक्षण चलाना होगा।"),
+]
+LONG_ZH = ("我们需要仔细检查服务器上的每一个配置文件，确认所有参数都符合预期，" * 3).strip()
+SHORT_ZH = "好的。"
 
-    def msgs(*reasonings):
-        p = copy.deepcopy(base)
-        p["messages"] = [
-            {"role": "system", "content": context.SYSTEM},
-            {"role": "user", "content": context.USER},
-        ]
-        for i, r in enumerate(reasonings):
-            p["messages"].append({
-                "role": "assistant", "content": None, "reasoning_content": r,
-                "tool_calls": [{"id": f"c{i}", "type": "function",
-                                "function": {"name": "bash", "arguments": "{}"}}],
-            })
-            p["messages"].append({"role": "tool", "tool_call_id": f"c{i}", "content": "ok"})
-        return p
+
+def msgs(*reasonings):
+    p = copy.deepcopy(context.build())
+    p["messages"] = [
+        {"role": "system", "content": context.SYSTEM},
+        {"role": "user", "content": context.USER},
+    ]
+    for i, r in enumerate(reasonings):
+        p["messages"].append({
+            "role": "assistant", "content": None, "reasoning_content": r,
+            "tool_calls": [{"id": f"c{i}", "type": "function",
+                            "function": {"name": "bash", "arguments": "{}"}}],
+        })
+        p["messages"].append({"role": "tool", "tool_call_id": f"c{i}", "content": "ok"})
+    return p
+
+
+def edge_cases():
+    """Cases beyond repro/: the seed cut, the \\x1f guard, case folding, scripts, filler, latch."""
+    out = []
 
     short_cycle = ["Let me go.", "OK.", "Let me write.", "Let me run."]
     out.append(("two blocks, second replays first's tail",
@@ -82,6 +103,11 @@ def edge_cases():
                 msgs("Start.\n\nLet me do it.\n\nEnd.", "Start.\n\nLet me do it.\n\nMore.")))
     out.append(("long block, cycle at the very end",
                 msgs("A.\n\nB.\n\n" + "C.\n\nD.\n\n" * 40 + "\n\nA.\n\nB.\n\nA.")))
+    for language, para in SCRIPT_LINES:
+        out.append((f"script without letter case: {language} repeats (cut)",
+                    msgs("\n\n".join([para] * 3) + "\n\nEnd.")))
+    out.append(("long Chinese paragraph in both blocks (kept)", msgs(LONG_ZH, LONG_ZH)))
+    out.append(("short Chinese line in both blocks (cross-block dedupe)", msgs(SHORT_ZH, SHORT_ZH)))
 
     # v2.1.0 rollback latch: a block the guard cuts by >= 1/5 of its words is a
     # confirmed loop; every later replayed assistant turn loses its reasoning but
@@ -102,6 +128,34 @@ def edge_cases():
     return out
 
 
+def behavior_checks(render_stock, render_guard):
+    """Issue regressions: non-English loops are cut and unspaced long lines stay."""
+    ok = True
+
+    def check(label, passed, detail):
+        nonlocal ok
+        ok &= bool(passed)
+        print(f"{'ok  ' if passed else 'FAIL'} behavior: {label:48s} {detail}")
+
+    for language, para in SCRIPT_LINES:
+        payload = msgs("\n\n".join([para] * 3) + "\n\nEnd.")
+        stock, guard = render_stock(payload), render_guard(payload)
+        check(f"{language} repeated line cut",
+              guard != stock and guard.count(para) < stock.count(para),
+              f"copies {stock.count(para)} -> {guard.count(para)}")
+    payload = msgs(LONG_ZH, LONG_ZH)
+    stock, guard = render_stock(payload), render_guard(payload)
+    check("long Chinese paragraphs kept in both blocks",
+          guard == stock and guard.count(LONG_ZH) == 2,
+          f"equal={guard == stock} copies={guard.count(LONG_ZH)}")
+    payload = msgs(SHORT_ZH, SHORT_ZH)
+    stock, guard = render_stock(payload), render_guard(payload)
+    check("short Chinese line deduped across blocks",
+          stock.count(SHORT_ZH) == 2 and guard.count(SHORT_ZH) == 1,
+          f"copies {stock.count(SHORT_ZH)} -> {guard.count(SHORT_ZH)}")
+    return ok
+
+
 def jinja2_check():
     render = jinja2_renderer(os.path.join(ROOT, "templates", "qwen4-chat-template.stock.jinja"), V2)
     ok = True
@@ -115,6 +169,8 @@ def jinja2_check():
         print(f"{'ok  ' if same and off == stock else 'FAIL'} {name:44s} "
               f"v2 == stock+cut: {same}   v2(off) == stock: {off == stock}   "
               f"{len(stock)} -> {len(guard)} chars")
+    ok &= behavior_checks(lambda payload: render("stock", payload),
+                          lambda payload: render("guard", payload))
     return ok
 
 
@@ -142,6 +198,8 @@ def minja_check(stock_url, v2_url):
         ok &= parity and off_ok
         print(f"{'ok  ' if parity and off_ok else 'FAIL'} {name:44s} "
               f"minja == jinja2 (on): {parity}   minja(off) == stock: {off_ok}")
+    ok &= behavior_checks(lambda payload: render(stock_url, payload),
+                          lambda payload: render(v2_url, payload))
     return ok
 
 

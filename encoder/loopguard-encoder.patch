@@ -1,6 +1,6 @@
 --- a/encoding_qwen4.py
 +++ b/encoding_qwen4.py
-@@ -73,6 +73,69 @@
+@@ -73,6 +73,109 @@
  AUDIO_START, AUDIO_END, AUDIO_PAD = "<|audio_start|>", "<|audio_end|>", "<|audio_pad|>"
  IGNORE_INDEX = -100  # this is used in pytorch by default
  
@@ -14,12 +14,51 @@
 +#     loop's seed) are dropped too;
 +#   * across blocks, a short line (one line, at most 8 words, with a letter) that an
 +#     earlier replayed block already holds is not replayed again;
++#   * a letter is an ASCII letter or a character from U+00C0 up (scripts without
++#     letter case count), and word counts also work for scripts without spaces:
++#     CJK/kana and other unspaced non-Latin text count about two characters per word;
 +#   * v2.1.0 rollback latch: a block the guard cuts by at least a fifth of its words
 +#     is a confirmed loop; its cut prefix is the point of divergence and every later
 +#     replayed assistant block loses its reasoning entirely. Content, tool calls and
 +#     tool results are never touched.
 +# Healthy blocks lose only repeated filler. Turn it off with
 +# trim_repeated_thinking=False.
++
++
++def _is_letter(ch: str) -> bool:
++    """An ASCII letter, or a character from U+00C0 up (outside U+2000..U+2FFF punctuation)."""
++    if ch > "\xbf":
++        return not ("\u2000" <= ch <= "\u2fff")
++    return "a" <= ch <= "z" or "A" <= ch <= "Z"
++
++
++def _has_letter(text: str) -> bool:
++    return any(_is_letter(ch) for ch in text)
++
++
++def _word_count(text: str) -> int:
++    """Words separated by ASCII whitespace (same units as the chat template)."""
++    words, in_word = 0, False
++    for ch in text:
++        if ch in " \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f":
++            in_word = False
++        elif not in_word:
++            words += 1
++            in_word = True
++    return words
++
++
++def _n_words(text: str) -> int:
++    """Word count for the line-length rules, also for scripts that do not use spaces."""
++    words = _word_count(text)
++    cjk = sum(1 for ch in text if "\u3000" <= ch <= "\u9fff")
++    non_latin = sum(1 for ch in text if ch >= "\u00c0")
++    if cjk:
++        cjk_words = (cjk + 1) // 2
++        return cjk_words if cjk_words > words else words
++    if non_latin > 16 * words:
++        return (non_latin + 1) // 2
++    return words
 +
 +
 +def guard_v2(text: str, lg_seen: set[str]) -> str:
@@ -33,9 +72,10 @@
 +    for paragraph in text.split("\n\n"):
 +        if done:
 +            continue
-+        key = paragraph.strip().lower()
-+        n_words = len(key.split())
-+        line = ("\n" not in key) and ("\x1f" not in key) and (key != key.upper())
++        trimmed = paragraph.strip()
++        key = trimmed.lower()
++        line = ("\n" not in trimmed) and ("\x1f" not in trimmed) and _has_letter(trimmed)
++        n_words = _n_words(trimmed)
 +        medium = line and n_words <= 30
 +        short = line and n_words <= 8
 +        if medium and key in blk_seen:
@@ -57,7 +97,7 @@
 +        last = -1
 +        for i, paragraph in enumerate(kept[:cut]):
 +            s = paragraph.strip()
-+            if "\n" in s or len(s.split()) > 8:
++            if "\n" in s or _n_words(s) > 8:
 +                last = i
 +        return "\n\n".join(kept[: last + 1])
 +    return "\n\n".join(kept)
@@ -65,12 +105,12 @@
 +
 +def confirmed_loop(before: str, kept: str) -> bool:
 +    """A block the guard cut by at least a fifth of its words is a confirmed loop."""
-+    return len(kept.split()) * 5 < len(before.split()) * 4
++    return _n_words(kept) * 5 < _n_words(before) * 4
 +
  
  @runtime_checkable
  class TokenizerProtocol(Protocol):
-@@ -166,6 +229,9 @@
+@@ -166,6 +269,9 @@
          self.reorder_tool_results = (
              True  # reorder tool response to match tool call ids if tool call ids exist
          )
@@ -80,7 +120,7 @@
  
      @classmethod
      def normalize_thinking_controls(
-@@ -261,9 +327,16 @@
+@@ -261,9 +367,16 @@
          enable_thinking: bool | None = None,
          reasoning_effort: ReasoningEffortType = None,
          preserve_thinking: bool | None = True,
@@ -97,7 +137,7 @@
          reasoning_effort = self.normalize_thinking_controls(
              enable_thinking, reasoning_effort
          )
-@@ -286,6 +359,8 @@
+@@ -286,6 +399,8 @@
                  msgs.insert(0, {"role": "system", "content": self.DEFAULT_TOOL_SYSTEM})
                  tools_target = 0
  
@@ -106,7 +146,7 @@
          for i, m in enumerate(msgs):
              role = m.get("role")
              if role == "system":
-@@ -297,7 +372,13 @@
+@@ -297,7 +412,13 @@
              elif role == "user":
                  self._render_user(segs, m)
              elif role == "assistant":
@@ -121,7 +161,7 @@
              elif role == "tool":
                  self._render_tool(segs, m)
              else:
-@@ -390,7 +471,7 @@
+@@ -390,7 +511,7 @@
          # Association IDs and legacy <tool_response> wrappers are not rendered.
          self._sp(segs, f"\n{IM_END}\n", "tool/role")
  
@@ -130,7 +170,7 @@
          self._sp(segs, f"{IM_START}assistant\n", "asst/role", trainable=False)
          content = m.get("content")
          reasoning = m.get("reasoning_content")
-@@ -429,6 +510,22 @@
+@@ -429,6 +550,22 @@
          # whitespace just as for content, so the think block is stable across
          # re-encodes of the same history.
          reasoning_text = self._reasoning_to_text(reasoning).strip()

@@ -16,23 +16,58 @@ the chat template is not under your control.
 
 usage as a filter: loopguard.py < thinking.txt > trimmed.txt
 """
-import re
 import sys
 
-_LETTER = re.compile(r"[A-Za-z]")
+
+def _is_letter(ch):
+    """An ASCII letter, or a character from U+00C0 up (outside U+2000..U+2FFF punctuation)."""
+    if ch > "\xbf":
+        return not ("\u2000" <= ch <= "\u2fff")
+    return "a" <= ch <= "z" or "A" <= ch <= "Z"
+
+
+def _has_letter(text):
+    return any(_is_letter(ch) for ch in text)
+
+
+def _word_count(text):
+    """Words separated by ASCII whitespace (same units as the chat template)."""
+    words, in_word = 0, False
+    for ch in text:
+        if ch in " \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f":
+            in_word = False
+        elif not in_word:
+            words += 1
+            in_word = True
+    return words
+
+
+def _n_words(text):
+    """Word count for the line-length rules, also for scripts that do not use spaces."""
+    words = _word_count(text)
+    cjk = sum(1 for ch in text if "\u3000" <= ch <= "\u9fff")
+    non_latin = sum(1 for ch in text if ch >= "\u00c0")
+    if cjk:
+        cjk_words = (cjk + 1) // 2
+        return cjk_words if cjk_words > words else words
+    if non_latin > 16 * words:
+        return (non_latin + 1) // 2
+    return words
 
 
 def is_short_line(paragraph):
     """A paragraph on a single line, of at most 8 words, that contains a letter."""
     s = paragraph.strip()
-    return "\n" not in s and len(s.split()) <= 8 and bool(_LETTER.search(s))
+    return "\n" not in s and _n_words(s) <= 8 and _has_letter(s)
 
 
 def cut(thinking, nth=2):
     """Drop everything from the nth time the block repeats one of its own short lines.
 
-    Paragraphs are separated by blank lines; matching ignores case. A healthy block is
-    almost always returned unchanged.
+    Paragraphs are separated by blank lines; matching ignores case. Lines in scripts
+    without letter case (Chinese, Japanese, Arabic, ...) count too, with unspaced-script
+    characters counted at about two per word. A healthy block is almost always
+    returned unchanged.
     """
     kept, seen, repeats = [], set(), 0
     for paragraph in thinking.split("\n\n"):

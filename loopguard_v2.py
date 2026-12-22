@@ -12,6 +12,10 @@ specification. Same rule as loopguard.py's v1 cut, extended:
     lines that end the kept part (the loop's seed) are dropped too;
   * across blocks, a short line (one line, at most 8 words, with a letter) that an
     earlier replayed block already holds is not replayed again;
+  * a letter is an ASCII letter or a character from U+00C0 up (scripts without letter
+    case count), and word counts also work for scripts without spaces: CJK/kana and
+    other unspaced non-Latin text count about two characters per word, so a long
+    Chinese paragraph is not taken for a short line;
   * v2.1.0 rollback latch: a block the guard cuts by at least a fifth of its words is
     a confirmed loop. Its cut prefix is kept as the point of divergence and every
     later replayed assistant block loses its reasoning entirely. Tool calls, tool
@@ -21,12 +25,53 @@ specification. Same rule as loopguard.py's v1 cut, extended:
 namespace); pass the same set for every assistant block of one conversation, in
 message order.
 """
-import re
 
 
-def _is_line(key):
-    """One line, containing a letter (after lowering it differs from its upper form)."""
-    return "\n" not in key and "\x1f" not in key and key != key.upper()
+def _is_letter(ch):
+    """An ASCII letter, or a character from U+00C0 up (outside U+2000..U+2FFF punctuation)."""
+    if ch > "\xbf":
+        return not ("\u2000" <= ch <= "\u2fff")
+    return "a" <= ch <= "z" or "A" <= ch <= "Z"
+
+
+def _has_letter(text):
+    return any(_is_letter(ch) for ch in text)
+
+
+def _word_count(text):
+    """Words separated by ASCII whitespace (same units as the chat template)."""
+    words, in_word = 0, False
+    for ch in text:
+        if ch in " \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f":
+            in_word = False
+        elif not in_word:
+            words += 1
+            in_word = True
+    return words
+
+
+def _n_words(text):
+    """Word count for the line-length rules, also for scripts that do not use spaces.
+
+    CJK/kana (U+3000..U+9FFF) count about two characters per word (the larger of
+    that and the whitespace word count); other unspaced text (Thai, Lao, Myanmar,
+    Khmer, ...) has far more non-ASCII characters than whitespace words and is
+    counted the same way. Spaced scripts keep their whitespace word count.
+    """
+    words = _word_count(text)
+    cjk = sum(1 for ch in text if "\u3000" <= ch <= "\u9fff")
+    non_latin = sum(1 for ch in text if ch >= "\u00c0")
+    if cjk:
+        cjk_words = (cjk + 1) // 2
+        return cjk_words if cjk_words > words else words
+    if non_latin > 16 * words:
+        return (non_latin + 1) // 2
+    return words
+
+
+def _is_line(text):
+    """One line, containing a letter (ASCII letters and scripts without letter case)."""
+    return "\n" not in text and "\x1f" not in text and _has_letter(text)
 
 
 def guard_v2(reasoning, lg_seen):
@@ -39,9 +84,10 @@ def guard_v2(reasoning, lg_seen):
     for para in reasoning.split("\n\n"):
         if done:
             continue
-        key = para.strip().lower()
-        line = _is_line(key)
-        n_words = len(key.split())
+        trimmed = para.strip()
+        key = trimmed.lower()
+        line = _is_line(trimmed)
+        n_words = _n_words(trimmed)
         medium = line and n_words <= 30
         short = line and n_words <= 8
         if medium and key in blk_seen:
@@ -62,8 +108,8 @@ def guard_v2(reasoning, lg_seen):
         # drop the seed: everything after the last long paragraph of the kept part
         last = -1
         for i, para in enumerate(kept[:cut]):
-            k = para.strip()
-            if "\n" in k or len(k.split()) > 8:
+            s = para.strip()
+            if "\n" in s or _n_words(s) > 8:
                 last = i
         return "\n\n".join(kept[: last + 1])
     return "\n\n".join(kept)
@@ -71,7 +117,7 @@ def guard_v2(reasoning, lg_seen):
 
 def confirmed_loop(before, kept):
     """A block the guard cut by at least a fifth of its words is a confirmed loop."""
-    return len(kept.split()) * 5 < len(before.split()) * 4
+    return _n_words(kept) * 5 < _n_words(before) * 4
 
 
 def apply_to_messages(messages):

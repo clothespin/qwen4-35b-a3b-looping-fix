@@ -104,12 +104,12 @@ encoder patch.
 The v2 rule is what the Strata packs have run since 2026-12-12, ported so llama.cpp can
 run it too: llama.cpp's minja renderer implements everything the template uses except
 `list.index`, and the port replaces that one call with a first-occurrence scan over
-the parallel keys list — the same value it computed. Checked on 331 conversations
-(the `repro/` cases, edge cases for the seed cut, the unit-separator guard, case
-folding and cross-block filler, and fuzz): the port renders what the Strata-pack v2
-renders on Jinja2, what the stock template renders with `loopguard_v2`-cut messages,
-and — on llama.cpp's own renderer (build 13404) — exactly what Jinja2 renders, guard
-on and off. Served live on llama.cpp (UD-IQ4_XS, through llama-swap) on the recorded
+the parallel keys list — the same value it computed. Checked with `repro/test_template.py` and `repro/test_template_v2.py`
+(the `repro/` cases plus edge cases for the seed cut, the unit-separator guard, case
+folding, cross-block filler, scripts without letter case and the v2.1.0 latch) and
+fuzz: the port renders what the Strata-pack v2 renders on Jinja2, what the stock
+template renders with `loopguard_v2`-cut messages, and — on llama.cpp's own renderer
+(build 13404) — exactly what Jinja2 renders, guard on and off. Served live on llama.cpp (UD-IQ4_XS, through llama-swap) on the recorded
 26K context of the v1 table: looped 0 of 30 with the guard on against 5 of 30 with it
 off (stock rendering), and the turn after a fresh loop 0 of 20 against 20 of 20. One
 file therefore serves llama.cpp, Strata and anything else that renders Jinja; the v1
@@ -184,6 +184,15 @@ Loop guard v2.1.0 works on the thinking blocks replayed to the model, in message
   that block's guarded prefix is the point of divergence and every later replayed
   block's reasoning is dropped entirely; content, tool calls and tool results are never
   touched.
+
+The rule is script-independent: "contains a letter" means an ASCII letter or a
+character from U+00C0 up (U+2000..U+2FFF punctuation and symbols excluded), so
+scripts without letter case count; word counts give CJK/kana (U+3000..U+9FFF) about
+two characters per word and do the same for other unspaced non-Latin scripts, while
+spaced scripts keep their whitespace word count. This keeps a long Chinese paragraph
+from being counted as a single short word. (llama.cpp's minja walks strings as UTF-8
+bytes and has no `isalpha`, so the template does the counting with UTF-8 lead-byte
+threshold comparisons that agree with Jinja2's per-character loop.)
 
 Healthy blocks lose only repeated filler. The first-generation rule (v1, `loopguard.py`
 and `templates/loopguard.patch`) cuts a block at the second time it repeats one of its

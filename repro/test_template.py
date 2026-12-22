@@ -44,6 +44,13 @@ def cases():
             out.append((f"{n} {family} lines after the exit line", context.build("own", family, n)))
     out.append(("256 gen lines before the exit line", context.build("ownpre", "gen", 256)))
     out.append(("256 gen lines in a tool result", context.build("tool", "gen", 256)))
+    p = context.build()
+    p["messages"][4]["reasoning_content"] += "\n\n好的。\n\n好的。\n\n好的。\n\nDone."
+    out.append(("Chinese short line repeats", p))
+    long_zh = "我们需要仔细检查服务器上的每一个配置文件，确认所有参数都符合预期，" * 3
+    p = context.build()
+    p["messages"][4]["reasoning_content"] += "\n\n" + "\n\n".join([long_zh] * 3)
+    out.append(("long Chinese paragraph repeats (not short)", p))
     return out
 
 
@@ -102,6 +109,18 @@ def main():
     else:
         raise SystemExit(__doc__)
     ok = True
+    # Rule checks independent of the parity loop: scripts without letter case must be
+    # guarded, and a long unspaced paragraph must not be counted as a short line.
+    zh_short = "好的。"
+    zh_long = "我们需要仔细检查服务器上的每一个配置文件，确认所有参数都符合预期，" * 3
+    checks = [
+        ("short Chinese line repeats cut", cut("\n\n".join([zh_short] * 3)) == "\n\n".join([zh_short] * 2)),
+        ("long Chinese paragraph is not a short line",
+         cut("\n\n".join([zh_long] * 3)) == "\n\n".join([zh_long] * 3)),
+    ]
+    for label, passed in checks:
+        ok &= passed
+        print(f"{'ok  ' if passed else 'FAIL'} rule: {label}")
     for name, payload in cases():
         stock, guard = render("stock", payload), render("guard", payload)
         same = guard == render("stock", with_cut(payload))

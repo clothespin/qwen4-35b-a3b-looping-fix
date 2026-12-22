@@ -24,12 +24,27 @@ confirmed to be a loop, the rest of the replayed reasoning is pruned.
 - Tests: three latch cases added to `repro/test_template_v2.py` (confirmed loop drops
   later reasoning; mild trim does not drop later blocks; tool-result content is never
   guarded); `repro/test_encoder_parity.py` covers them too.
+- Tests: non-English fixtures (`zh`, `ja`, `ko`, `ar`, `he`, `th`, `hi`, with English and
+  Russian controls; a long Chinese paragraph kept in both blocks; a short Chinese line
+  deduped across blocks) added to `repro/test_template_v2.py` and, through the shared
+  edge cases, `repro/test_encoder_parity.py`; `repro/test_template.py` also checks the
+  v1 rule on short and long Chinese lines.
 - README and `encoder/README.md` updated for v2.1.0.
 
 ### Fixed
 
 - A confirmed loop no longer leaves the rest of its block and later replayed blocks in
   context, so a poisoned range cannot build up across turns.
+- The guard is script-independent and no longer inert on paragraphs in scripts without
+  letter case (Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Devanagari, ...), and
+  works for non-ASCII cased scripts under llama.cpp's minja too: a letter is now an
+  ASCII letter or a character from U+00C0 up (U+2000..U+2FFF punctuation/symbols
+  excluded) instead of `key != key.upper()`, and word counts count CJK/kana (and other
+  unspaced non-Latin text) at about two characters per word, so a long Chinese
+  paragraph is not taken for a short line. Same fix in the v2 and v1 templates/patches,
+  `loopguard_v2.py`, `loopguard.py` and the encoder patch. Because minja walks strings
+  as UTF-8 bytes, has no `isalpha` and lowercases only ASCII, the template implements
+  the counts with UTF-8 lead-byte threshold comparisons, matching Jinja2 exactly.
 
 ## v2 — 2026-12-20
 

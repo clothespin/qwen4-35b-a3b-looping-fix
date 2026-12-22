@@ -52,6 +52,51 @@
         {{- reasoning | tojson -}}
     {%- endif -%}
 {%- endmacro -%}
+{#- Script-independent letter and word counting.
+    A letter is an ASCII letter or a character from U+00C0 up (U+2000..U+2FFF
+    punctuation and symbols excluded). Word counts give CJK/kana (U+3000..U+9FFF)
+    about two characters per word (the larger of that and the whitespace word count),
+    and fall back to two non-Latin characters per word for other scripts that do not
+    separate words with spaces; spaced scripts keep their whitespace word count. The threshold characters are literal because minja has no
+    \u escapes and walks strings as UTF-8 bytes: comparing a byte with a multi-byte
+    literal (U+00BF, U+1FFF, U+2FFF, U+9FFF) compares UTF-8 lead bytes, which gives
+    the same counts as Jinja2's per-codepoint loop. -#}
+{%- macro scan_text(text, out) -%}
+    {%- set st = namespace(n=0, c=0, w=0, in_word=false, letter=false) -%}
+    {%- for ch in text -%}
+        {%- if ch > '\xbf' -%}
+            {%- set st.n = st.n + 1 -%}
+            {%- if ch > '῿' and ch <= '⿿' -%}
+                {#- U+2000..U+2FFF: punctuation and symbols, not letters -#}
+            {%- else -%}
+                {%- set st.letter = true -%}
+            {%- endif -%}
+            {%- if ch > '⿿' and ch <= '鿿' -%}
+                {%- set st.c = st.c + 1 -%}
+            {%- endif -%}
+        {%- elif (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') -%}
+            {%- set st.letter = true -%}
+        {%- endif -%}
+        {%- if ch in ' \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f' -%}
+            {%- set st.in_word = false -%}
+        {%- elif not st.in_word -%}
+            {%- set st.w = st.w + 1 -%}
+            {%- set st.in_word = true -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {%- if st.c > 0 -%}
+        {%- if (st.c + 1) // 2 > st.w -%}
+            {%- set out.words = (st.c + 1) // 2 -%}
+        {%- else -%}
+            {%- set out.words = st.w -%}
+        {%- endif -%}
+    {%- elif st.n > 16 * st.w -%}
+        {%- set out.words = (st.n + 1) // 2 -%}
+    {%- else -%}
+        {%- set out.words = st.w -%}
+    {%- endif -%}
+    {%- set out.letter = st.letter -%}
+{%- endmacro -%}
 {#- Loop guard v2.1.0 (not part of the stock Qwen4 template).
     Qwen4 copies the short lines that end its previous thinking blocks, so a replayed block that has started to
     repeat itself makes the next block loop, and a long run of such blocks keeps the loop alive for hundreds of
@@ -66,6 +111,9 @@
       * v2.1.0 rollback latch: once a replayed block loses at least a fifth of its words to guard_thinking it
         is a confirmed loop. That block's guarded prefix is the point of divergence and every later replayed
         assistant block loses its reasoning entirely; content, tool calls and tool results are never touched.
+    A letter is an ASCII letter or a character from U+00C0 up (scripts without letter case count), and
+    words in unspaced scripts count about two characters per word, so the guard also works for
+    Chinese, Japanese, Thai, Arabic, Hebrew, Devanagari and other scripts.
     Healthy blocks lose only repeated filler. Pass trim_repeated_thinking=false to turn it off.
     Keys are kept in strings delimited by \x1f, because a list lookup per paragraph is too slow on long histories.
     The first-occurrence scan replaces a list.index call, which llama.cpp's minja renderer does not implement,
@@ -74,9 +122,13 @@
     {%- set blk = namespace(seen='\x1f', repeats=0, kept=[], keys=[], done=false, cut=0) -%}
     {%- for para in reasoning.split('\n\n') -%}
         {%- if not blk.done -%}
-            {%- set key = para | trim | lower -%}
-            {%- set n_words = key.split() | length -%}
-            {%- set line = ('\n' not in key) and ('\x1f' not in key) and (key != (key | upper)) -%}
+            {%- set trimmed = para | trim -%}
+            {%- set key = trimmed | lower -%}
+            {%- set single = ('\n' not in trimmed) and ('\x1f' not in trimmed) -%}
+            {%- set info = namespace(words=0, letter=false) -%}
+            {%- if single -%}{%- set _scan = scan_text(trimmed, info) -%}{%- endif -%}
+            {%- set n_words = info.words -%}
+            {%- set line = single and info.letter -%}
             {%- set medium = line and n_words <= 30 -%}
             {%- set short = line and n_words <= 8 -%}
             {%- set tag = '\x1f' ~ key ~ '\x1f' -%}
@@ -114,8 +166,12 @@
         {%- set tail = namespace(last=-1) -%}
         {%- for para in blk.kept[:blk.cut] -%}
             {%- set k = para | trim -%}
-            {%- if ('\n' in k) or ((k.split() | length) > 8) -%}
+            {%- if '\n' in k -%}
                 {%- set tail.last = loop.index0 -%}
+            {%- else -%}
+                {%- set sinfo = namespace(words=0, letter=false) -%}
+                {%- set _scan = scan_text(k, sinfo) -%}
+                {%- if sinfo.words > 8 -%}{%- set tail.last = loop.index0 -%}{%- endif -%}
             {%- endif -%}
         {%- endfor -%}
         {{- blk.kept[:tail.last + 1] | join('\n\n') -}}
@@ -273,9 +329,12 @@
             {%- if prune.on -%}
                 {%- set reasoning = '' -%}
             {%- else -%}
-                {%- set before_words = reasoning.split() | length -%}
+                {%- set before_info = namespace(words=0, letter=false) -%}
+                {%- set _scan_before = scan_text(reasoning, before_info) -%}
                 {%- set reasoning = guard_thinking(reasoning, lg) | trim -%}
-                {%- if (reasoning.split() | length) * 5 < before_words * 4 -%}
+                {%- set after_info = namespace(words=0, letter=false) -%}
+                {%- set _scan_after = scan_text(reasoning, after_info) -%}
+                {%- if after_info.words * 5 < before_info.words * 4 -%}
                     {%- set prune.on = true -%}
                 {%- endif -%}
             {%- endif -%}
