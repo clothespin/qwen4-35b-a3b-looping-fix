@@ -4,6 +4,33 @@ Notable changes to the Qwen4-35B-A3B thinking-loop guard. Versions name the guar
 rule (v1, v2); file names and the `trim_repeated_thinking` knob are the same across
 them. The README has the full description of each rule.
 
+## v2.1.0 — 2026-12-22
+
+An update to the v2 guard: the per-block rule is unchanged; once a replayed block is
+confirmed to be a loop, the rest of the replayed reasoning is pruned.
+
+### Changed
+
+- Rollback latch, in `templates/qwen4-chat-template.loopguard-v2.jinja` (and
+  `templates/loopguard-v2.patch`), `loopguard_v2.py` and the encoder patch: a block the
+  guard cuts by more than a fifth of its words (`kept_words * 5 < before_words * 4`)
+  is a confirmed loop. Its guarded prefix is the point of divergence; every later
+  replayed assistant block renders its reasoning empty (`<think></think>`). Content,
+  tool calls and tool results are never modified — tool calls inside the pruned range
+  stay in the replay with their results.
+- `loopguard_v2.py`: `confirmed_loop()` and the latch in `apply_to_messages()`.
+- Encoder: `confirmed_loop()` and `prune_state` passed through `encode()` /
+  `_render_assistant()`.
+- Tests: three latch cases added to `repro/test_template_v2.py` (confirmed loop drops
+  later reasoning; mild trim does not drop later blocks; tool-result content is never
+  guarded); `repro/test_encoder_parity.py` covers them too.
+- README and `encoder/README.md` updated for v2.1.0.
+
+### Fixed
+
+- A confirmed loop no longer leaves the rest of its block and later replayed blocks in
+  context, so a poisoned range cannot build up across turns.
+
 ## v2 — 2026-12-20
 
 The second-generation guard: a stronger rule, one template for every renderer, and
