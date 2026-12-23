@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B thinking loops: cause and a chat-template fix
 
-![Loopguard v2](loopguard-v2-diapers.png)
+![Loopguard v2.1](loopguard-v2-diapers.png)
 
 Qwen4-35B-A3B sometimes fills a thinking block with hundreds of short lines and never
 ends the block or makes the tool call it keeps announcing:
@@ -21,7 +21,7 @@ tends to continue the same way, and every line it adds makes ending less likely.
 harnesses and the Qwen4 chat template send earlier thinking back to the model by
 default, so a block with a tail of short lines gives the next block a longer one.
 
-**Fix.** Loop guard v2 is the current guard: one rule, in two forms, for the two
+**Fix.** Loop guard v2.1.0 is the current guard: one rule, in two forms, for the two
 tokenizers Qwen4 ships.
 
 - **The chat-template tokenizer** (`tokenizer-compat/`, the backward-compatible Jinja
@@ -100,6 +100,12 @@ is guarded: content, tool calls and tool results are never touched (tool calls i
 the pruned range stay in the replay with their results). Healthy blocks lose at most
 repeated filler, as before. The latch is in the template, `loopguard_v2.py` and the
 encoder patch.
+
+v2.1.0 also makes the letter and word rules script-independent and folds Unicode case
+for guard keys, so Chinese, Japanese, Thai, Arabic, Hebrew, Devanagari and other
+scripts without letter case are guarded and Cyrillic, Greek and accented Latin case
+variants match under llama.cpp's minja too; the v1 template and `loopguard.py` carry
+the same fix. See *What the rule is* below.
 
 The v2 rule is what the Strata packs have run since 2026-12-12, ported so llama.cpp can
 run it too: llama.cpp's minja renderer implements everything the template uses except

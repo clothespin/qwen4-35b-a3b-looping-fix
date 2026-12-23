@@ -6,8 +6,10 @@ them. The README has the full description of each rule.
 
 ## v2.1.0 — 2026-12-22
 
-An update to the v2 guard: the per-block rule is unchanged; once a replayed block is
-confirmed to be a loop, the rest of the replayed reasoning is pruned.
+An update to the v2 guard: a rollback latch prunes the rest of the replayed reasoning
+after a confirmed loop, the letter and word rules now work in scripts without letter
+case, and guard keys use Unicode case folding (so Cyrillic, Greek and accented Latin
+case variants match under llama.cpp's minja too).
 
 ### Changed
 
