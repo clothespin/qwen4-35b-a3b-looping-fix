@@ -27,6 +27,13 @@ with RadixArk's NVFP4 weights): the reply began without thinking in 8 of 8 sampl
 the blocks empty and in 0 of 8 with them left out. In full replies no loop recurred either
 way (0 of 4 and 0 of 5); with the guard off the same prompt looped 2 of 2 times.
 
+The same session carried on with the blocks left out, each reply sent back for the next
+turn: in 7 turns with real command output the model ended its thinking by itself every
+time (at most 1,295 words). In an earlier run of 5 turns with canned command output that
+did not match the commands, 4 ended by themselves and one was cut off by the test's
+4,000-token limit; the turn after it ended normally. One session, one engine; not yet
+used in long live sessions.
+
 ### Checked
 
 - `repro/test_template_v2.py` on Jinja2 and on llama.cpp's minja (build 13710), and
