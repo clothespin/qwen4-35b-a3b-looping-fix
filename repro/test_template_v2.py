@@ -5,7 +5,8 @@ For each test conversation (the repro/ cases plus edge cases for the seed cut, t
 unit-separator guard, case folding, cross-block filler, scripts without letter case
 and the v2.1.0 rollback latch), the v2 template applied to the original messages must
 render the same prompt string as the stock template applied to messages whose
-thinking was cut by loopguard_v2.apply_to_messages, and with
+thinking was cut by loopguard_v2.apply_to_messages (the blocks it empties left out by
+loopguard_v2.leave_out), and with
 trim_repeated_thinking=false it must render exactly what the stock template renders.
 The script cases also check the expected behaviour directly (a repeated non-English
 line is cut, a long Chinese paragraph survives, a short Chinese line is deduped).
@@ -30,15 +31,15 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 import context  # noqa: E402
-from loopguard_v2 import apply_to_messages  # noqa: E402
+from loopguard_v2 import LEFT_OUT, apply_to_messages, leave_out  # noqa: E402
 from test_template import cases, jinja2_renderer  # noqa: E402
 
 V2 = os.path.join(ROOT, "templates", "qwen4-chat-template.loopguard-v2.jinja")
 
 
-def with_cut_v2(payload):
+def with_cut_v2(payload, emptied=LEFT_OUT):
     p = copy.deepcopy(payload)
-    p["messages"] = apply_to_messages(p["messages"])
+    p["messages"] = apply_to_messages(p["messages"], emptied)
     return p
 
 
@@ -135,6 +136,9 @@ def edge_cases():
     out.append(("v2.1 latch: mild trim does not drop later blocks",
                 msgs(long_para.strip() + "\n\nLet me run.\n\nLet me write.\n\nLet me run.\n\nLet me write.",
                      "Now check the mount table and the service status.\n\nLet me run.")))
+    no_thinking = msgs(context.R1, loop_block, "Later analysis.", "", "")
+    del no_thinking["messages"][-2]["reasoning_content"]
+    out.append(("v2.1.1: later turns without thinking show no block either", no_thinking))
     latch_tool = msgs(loop_block, "Later analysis that must be dropped.", "More later analysis.")
     latch_tool["messages"][5]["content"] = "Let me go.\n\nOK.\n\nLet me go.\n\nOK."
     out.append(("v2.1 latch: tool result content is never guarded", latch_tool))
@@ -166,6 +170,15 @@ def behavior_checks(render_stock, render_guard):
     check("short Chinese line deduped across blocks",
           stock.count(SHORT_ZH) == 2 and guard.count(SHORT_ZH) == 1,
           f"copies {stock.count(SHORT_ZH)} -> {guard.count(SHORT_ZH)}")
+    loop = "\n\n".join(["Let me go.", "OK.", "Let me write."] * 9)
+    for label, blocks, stays in (("after a loop", ("", context.R1, loop, "Later.", ""), 2),
+                                 ("without a loop", ("", context.R1, ""), 3)):
+        payload = msgs(*blocks)
+        stock, guard = render_stock(payload), render_guard(payload)
+        shown = guard.count("</think>")
+        check(f"blocks left without reasoning, {label}",
+              stock.count("</think>") == len(blocks) and shown == stays,
+              f"think blocks {len(blocks)} -> {shown}")
     for label, lower, upper in CASE_FOLD_PAIRS:
         payload = msgs(lower + "\n\n" + upper + "\n\n" + lower)
         stock, guard = render_stock(payload), render_guard(payload)
@@ -183,7 +196,7 @@ def jinja2_check():
         guard = render("guard", payload)
         stock = render("stock", payload)
         off = render("guard", payload, trim_repeated_thinking=False)
-        cut = render("stock", with_cut_v2(payload))
+        cut = leave_out(render("stock", with_cut_v2(payload)))
         same = guard == cut
         ok &= same and off == stock
         print(f"{'ok  ' if same and off == stock else 'FAIL'} {name:44s} "

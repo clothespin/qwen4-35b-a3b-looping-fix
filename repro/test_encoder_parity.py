@@ -9,15 +9,16 @@ Jinja), on each test conversation (the repro/ cases plus the v2 edge cases):
   B. the encoder with trim_repeated_thinking=false renders what the stock template
      renders,
   C. the stock encoder fed messages cut by loopguard_v2.apply_to_messages renders what
-     the guarded encoder renders,
+     the guarded encoder renders, once loopguard_v2.leave_out has taken out the blocks
+     the rule emptied,
   D. the v2 template guard with trim_repeated_thinking=false renders what the stock
      template renders (the template-side knob, for reference).
 
 And, when tiktoken and the vocabulary file are available, at token level:
 
   E. the guarded Qwen4Tokenizer produces the same token ids as the stock one fed
-     messages cut by loopguard_v2.apply_to_messages, and the same ids with the guard
-     off as the stock one.
+     messages cut by loopguard_v2.apply_to_messages, without the think tags of the blocks
+     the rule emptied, and the same ids with the guard off as the stock one.
 
 The encoder files come from the tokenizer dir given on the command line (see
 encoder/README.md for the revision this is checked against); the guard is applied to
@@ -40,6 +41,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 from test_template import cases, jinja2_renderer  # noqa: E402
+from loopguard_v2 import LEFT_OUT, leave_out  # noqa: E402
 from test_template_v2 import V2, edge_cases, with_cut_v2  # noqa: E402
 
 PATCH = os.path.join(ROOT, "encoder", "loopguard-encoder.patch")
@@ -112,7 +114,7 @@ def main():
         jg_off = render("guard", payload, trim_repeated_thinking=False)
         eg_on = enc_guard.render_string(p["messages"], trim_repeated_thinking=True, **kwargs)
         eg_off = enc_guard.render_string(p["messages"], trim_repeated_thinking=False, **kwargs)
-        ec = enc_stock.render_string(with_cut_v2(payload)["messages"], **kwargs)
+        ec = leave_out(enc_stock.render_string(with_cut_v2(payload)["messages"], **kwargs))
 
         a = eg_on == jg
         b = eg_off == js
@@ -170,8 +172,23 @@ def token_level(tokenizer_dir, guarded_dir):
             pad_token=cfg["pad_token"],
         )
 
+    open_id, close_id = (tokins["qwen4tok_stock"].convert_tokens_to_ids(t) for t in ("<think>", "</think>"))
+
+    def without_emptied(ids, payload):
+        """`ids` without the tags of the blocks the rule emptied (the n-th tag pair is the n-th assistant turn's)."""
+        marked = [m["reasoning_content"] == LEFT_OUT if m.get("reasoning_content") else False
+                  for m in with_cut_v2(payload)["messages"] if m["role"] == "assistant"]
+        out, n = [], -1
+        for k, t in enumerate(ids):
+            n += t == open_id
+            hidden = 0 <= n < len(marked) and marked[n]
+            if hidden and (t == open_id or (t == close_id and ids[k - 1] == open_id)):
+                continue
+            out.append(t)
+        return out
+
     def ids(pkg, payload, cut_msgs=False, **kw):
-        p = with_cut_v2(payload) if cut_msgs else render_args(payload)
+        p = with_cut_v2(payload, "") if cut_msgs else render_args(payload)
         return tokins[pkg].apply_chat_template(
             p["messages"], tools=p.get("tools"), add_generation_prompt=True, tokenize=True,
             reasoning_effort=p.get("reasoning_effort"), **kw)
@@ -179,7 +196,7 @@ def token_level(tokenizer_dir, guarded_dir):
     ok = True
     for name, payload in cases() + edge_cases():
         i_stock = ids("qwen4tok_stock", payload)
-        i_cut = ids("qwen4tok_stock", payload, cut_msgs=True)
+        i_cut = without_emptied(ids("qwen4tok_stock", payload, cut_msgs=True), payload)
         i_off = ids("qwen4tok_guarded", payload, trim_repeated_thinking=False)
         i_on = ids("qwen4tok_guarded", payload, trim_repeated_thinking=True)
         same_off, same_on_cut = i_off == i_stock, i_on == i_cut

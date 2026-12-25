@@ -21,7 +21,7 @@ tends to continue the same way, and every line it adds makes ending less likely.
 harnesses and the Qwen4 chat template send earlier thinking back to the model by
 default, so a block with a tail of short lines gives the next block a longer one.
 
-**Fix.** Loop guard v2.1.0 is the current guard: one rule, in two forms, for the two
+**Fix.** Loop guard v2.1.1 is the current guard: one rule, in two forms, for the two
 tokenizers Qwen4 ships.
 
 - **The chat-template tokenizer** (`tokenizer-compat/`, the backward-compatible Jinja
@@ -94,8 +94,11 @@ below.
 
 v2.1.0 adds the rollback latch for the next-turn replay: a block the guard cuts by at
 least a fifth of its words is a confirmed loop. That block's guarded prefix is kept as
-the point of divergence, and every later replayed assistant block is rendered with an
-empty think block, so a poisoned range cannot build up across turns. Only reasoning
+the point of divergence, and every later replayed assistant block loses its reasoning,
+so a poisoned range cannot build up across turns. Since v2.1.1 such a block is not
+rendered at all: the model copied the empty `<think></think>` pairs v2.1.0 left behind
+and skipped its own thinking (8 of 8 replies on one recorded session, 0 of 8 with the
+pairs left out; no loop recurred either way, in 4 and 5 full replies). Only reasoning
 is guarded: content, tool calls and tool results are never touched (tool calls inside
 the pruned range stay in the replay with their results). Healthy blocks lose at most
 repeated filler, as before. The latch is in the template, `loopguard_v2.py` and the
@@ -174,12 +177,18 @@ rule as the v2 template and the encoder patch):
     from loopguard_v2 import apply_to_messages
     messages = apply_to_messages(messages)
 
+A stock template renders the reasoning this empties as `<think></think>`, which the model
+tends to copy. If your harness sees the rendered prompt, leave those blocks out:
+
+    from loopguard_v2 import LEFT_OUT, apply_to_messages, leave_out
+    prompt = leave_out(render(apply_to_messages(messages, emptied=LEFT_OUT)))
+
 `loopguard.py` is the original ~20-line v1 rule (`cut`, per block, no cross-block
 state), kept for deployments pinned to it.
 
 ### What the rule is
 
-Loop guard v2.1.0 works on the thinking blocks replayed to the model, in message order:
+Loop guard v2.1.1 works on the thinking blocks replayed to the model, in message order:
 
 - **inside a block**, a paragraph that repeats (one line, at most 30 words, containing a
   letter; matching ignores case) is dropped; at the second repeat the block is a loop:
@@ -190,8 +199,8 @@ Loop guard v2.1.0 works on the thinking blocks replayed to the model, in message
   an earlier replayed block already holds is not replayed again;
 - **after a confirmed loop** (a block the guard cut by at least a fifth of its words),
   that block's guarded prefix is the point of divergence and every later replayed
-  block's reasoning is dropped entirely; content, tool calls and tool results are never
-  touched.
+  block's reasoning is dropped entirely, its think tags with it; content, tool calls and
+  tool results are never touched.
 
 The rule is script-independent: "contains a letter" means an ASCII letter or a
 character from U+00C0 up (U+2000..U+2FFF punctuation and symbols excluded), so

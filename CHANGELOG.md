@@ -4,6 +4,35 @@ Notable changes to the Qwen4-35B-A3B thinking-loop guard. Versions name the guar
 rule (v1, v2); file names and the `trim_repeated_thinking` knob are the same across
 them. The README has the full description of each rule.
 
+## v2.1.1 — 2026-12-25
+
+After a confirmed loop, the emptied thinking blocks are left out of the prompt instead of
+being rendered empty. What is cut does not change.
+
+### Fixed
+
+- The rollback latch rendered every later block as `<think></think>`. The model copies
+  that as it copies a loop's tail: it closed its own thinking at once and answered
+  without any. A block the guard leaves without reasoning is now not rendered at all,
+  tags included, in `templates/qwen4-chat-template.loopguard-v2.jinja` (and
+  `templates/loopguard-v2.patch`) and in the encoder patch. This covers later assistant
+  turns that came without reasoning too. Blocks before a confirmed loop render as before,
+  empty ones included, and so does everything with `trim_repeated_thinking=false`.
+- `loopguard_v2.py`: a harness that only controls the messages cannot leave a block out,
+  so `apply_to_messages(messages)` still empties it. One that sees the rendered prompt
+  can pass `emptied=LEFT_OUT` and call `leave_out(prompt)`.
+
+Measured on one recorded session (the turn after its loops, a 7,100-token prompt, herbert
+with RadixArk's NVFP4 weights): the reply began without thinking in 8 of 8 samples with
+the blocks empty and in 0 of 8 with them left out. In full replies no loop recurred either
+way (0 of 4 and 0 of 5); with the guard off the same prompt looped 2 of 2 times.
+
+### Checked
+
+- `repro/test_template_v2.py` on Jinja2 and on llama.cpp's minja (build 13710), and
+  `repro/test_encoder_parity.py` with token ids, with cases for turns without reasoning
+  before and after a loop.
+
 ## v2.1.0 — 2026-12-22
 
 An update to the v2 guard: a rollback latch prunes the rest of the replayed reasoning

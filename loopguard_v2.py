@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference implementation of the loop-guard v2 rule (v2.1.0, the one in the Strata packs).
+"""Reference implementation of the loop-guard v2 rule (v2.1.1).
 
 The chat template (templates/qwen4-chat-template.loopguard-v2.jinja) is the deployed
 form of this rule; this module mirrors it expression for expression so the template
@@ -19,7 +19,10 @@ specification. Same rule as loopguard.py's v1 cut, extended:
   * v2.1.0 rollback latch: a block the guard cuts by at least a fifth of its words is
     a confirmed loop. Its cut prefix is kept as the point of divergence and every
     later replayed assistant block loses its reasoning entirely. Tool calls, tool
-    results and non-reasoning content are never touched (only reasoning is guarded).
+    results and non-reasoning content are never touched (only reasoning is guarded);
+  * v2.1.1: a block the guard leaves without reasoning is not rendered at all, tags
+    included: the model copies an empty think block too, and skips its own thinking.
+    Messages cannot say that to a stock template; see `LEFT_OUT`.
 
 `lg_seen` carries the short lines of earlier blocks across calls (the template's `lg`
 namespace); pass the same set for every assistant block of one conversation, in
@@ -186,12 +189,26 @@ def confirmed_loop(before, kept):
     return _n_words(kept) * 5 < _n_words(before) * 4
 
 
-def apply_to_messages(messages):
+# Stands for a block that is not to be rendered. A harness that sees the rendered prompt
+# passes it to apply_to_messages and takes it out with leave_out; the separators keep a
+# guard in the template from reading it as a line.
+LEFT_OUT = "no\x1fthinking\x1fhere"
+
+
+def leave_out(prompt):
+    """The rendered prompt without the blocks marked LEFT_OUT."""
+    return prompt.replace("<think>" + LEFT_OUT + "</think>", "")
+
+
+def apply_to_messages(messages, emptied=""):
     """Harness-side form: guard a conversation's assistant reasoning in message order.
 
     Each block is cut with guard_v2; the first block the guard cuts by at least a
     fifth of its words is a confirmed loop, and every later assistant block loses its
-    reasoning entirely (the rollback latch). Only string reasoning is cut; a list of
+    reasoning entirely (the rollback latch). A block left without reasoning becomes
+    `emptied`: "" for a harness that only controls the messages (a stock template then
+    renders `<think></think>`), LEFT_OUT for one that can call leave_out on the prompt.
+    Only string reasoning is cut; a list of
     content parts is left as it is (the chat template collapses parts before guarding,
     a harness would have to do the same). Content, tool calls and tool messages are
     never modified.
@@ -202,14 +219,13 @@ def apply_to_messages(messages):
     for m in messages:
         m = dict(m)
         r = m.get("reasoning_content")
-        if m.get("role") == "assistant" and isinstance(r, str) and r:
-            if pruned:
-                m["reasoning_content"] = ""
-            else:
-                kept = guard_v2(r, lg_seen)
-                if confirmed_loop(r, kept):
-                    pruned = True
-                m["reasoning_content"] = kept
+        if m.get("role") == "assistant" and pruned:
+            m["reasoning_content"] = emptied
+        elif m.get("role") == "assistant" and isinstance(r, str) and r:
+            kept = guard_v2(r, lg_seen)
+            if confirmed_loop(r, kept):
+                pruned = True
+            m["reasoning_content"] = kept if kept.strip() else emptied
         out.append(m)
     return out
 

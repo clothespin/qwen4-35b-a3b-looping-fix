@@ -356,7 +356,7 @@
     {%- set out.ef = st.ef -%}
     {%- set out.g4 = st.g4 -%}
 {%- endmacro -%}
-{#- Loop guard v2.1.0 (not part of the stock Qwen4 template).
+{#- Loop guard v2.1.1 (not part of the stock Qwen4 template).
     Qwen4 copies the short lines that end its previous thinking blocks, so a replayed block that has started to
     repeat itself makes the next block loop, and a long run of such blocks keeps the loop alive for hundreds of
     turns. guard_thinking stops that feedback in the replay, in message order only (the rendering of a message
@@ -369,7 +369,9 @@
         already holds is not replayed again, so filler like "Let me do it." appears once in the whole replay;
       * v2.1.0 rollback latch: once a replayed block loses at least a fifth of its words to guard_thinking it
         is a confirmed loop. That block's guarded prefix is the point of divergence and every later replayed
-        assistant block loses its reasoning entirely; content, tool calls and tool results are never touched.
+        assistant block loses its reasoning entirely; content, tool calls and tool results are never touched;
+      * v2.1.1: a block the guard leaves without reasoning is not rendered at all. The model copies an empty
+        think block too, and then skips its own thinking.
     A letter is an ASCII letter or a character from U+00C0 up (scripts without letter case count),
     words in unspaced scripts count about two characters per word, and keys are folded with a
     Unicode lowercase table, so the guard works for Chinese, Japanese, Thai, Arabic, Hebrew,
@@ -588,24 +590,29 @@
         {%- else -%}
             {%- set reasoning = '' -%}
         {%- endif -%}
-        {%- if trim_repeated_thinking and reasoning -%}
-            {%- if prune.on -%}
-                {%- set reasoning = '' -%}
-            {%- else -%}
-                {%- set before_info = namespace(words=0, letter=false) -%}
-                {%- set _scan_before = scan_text(reasoning, before_info) -%}
-                {%- set reasoning = guard_thinking(reasoning, lg) | trim -%}
-                {%- set after_info = namespace(words=0, letter=false) -%}
-                {%- set _scan_after = scan_text(reasoning, after_info) -%}
-                {%- if after_info.words * 5 < before_info.words * 4 -%}
-                    {%- set prune.on = true -%}
-                {%- endif -%}
+        {%- set hide = namespace(on=false) -%}
+        {%- if trim_repeated_thinking and prune.on -%}
+            {%- set hide.on = true -%}
+        {%- elif trim_repeated_thinking and reasoning -%}
+            {%- set before_info = namespace(words=0, letter=false) -%}
+            {%- set _scan_before = scan_text(reasoning, before_info) -%}
+            {%- set reasoning = guard_thinking(reasoning, lg) | trim -%}
+            {%- set after_info = namespace(words=0, letter=false) -%}
+            {%- set _scan_after = scan_text(reasoning, after_info) -%}
+            {%- if after_info.words * 5 < before_info.words * 4 -%}
+                {%- set prune.on = true -%}
+            {%- endif -%}
+            {%- if not reasoning -%}
+                {%- set hide.on = true -%}
             {%- endif -%}
         {%- endif -%}
         {%- set content = render_content(message.get('content')) | trim -%}
         {{- '<|im_start|>assistant\n' -}}
         {%- generation -%}
-        {{- '<think>' + reasoning + '</think>' + content -}}
+        {%- if not hide.on -%}
+            {{- '<think>' + reasoning + '</think>' -}}
+        {%- endif -%}
+        {{- content -}}
         {%- if message.get('tool_calls') -%}
             {{- render_tool_calls(message['tool_calls']) -}}
         {%- endif -%}
